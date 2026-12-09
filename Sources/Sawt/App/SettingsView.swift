@@ -1,28 +1,39 @@
 import SwiftUI
 
-/// Settings window (R7) with the permission status (R8) on the first tab.
-struct SettingsView: View {
-    var onChange: () -> Void
-    @State private var tab: Int
+/// The settings window: a standard macOS preferences window with one toolbar
+/// button per tab. Each tab is a grouped form with a fixed size; the window
+/// resizes to the selected tab.
+enum SettingsWindow {
+    static let width: CGFloat = 520
 
-    init(initialTab: Int = 0, onChange: @escaping () -> Void) {
-        self.onChange = onChange
-        _tab = State(initialValue: initialTab)
+    static func make(onChange: @escaping () -> Void) -> NSWindow {
+        let tabs = NSTabViewController()
+        tabs.tabStyle = .toolbar
+        tabs.addTabViewItem(item(GeneralTab(onChange: onChange), "General", "gearshape"))
+        tabs.addTabViewItem(item(TranscriptionTab(onChange: onChange), "Transcription", "waveform"))
+        tabs.addTabViewItem(item(AboutTab(), "About", "info.circle"))
+        let window = NSWindow(contentViewController: tabs)
+        window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
     }
 
-    var body: some View {
-        TabView(selection: $tab) {
-            SetupTab(onChange: onChange).tabItem { Text("Setup") }.tag(0)
-            TranscriptionTab(onChange: onChange).tabItem { Text("Transcription") }.tag(1)
-        }
-        .padding(20)
-        // A grouped Form scrolls and has no height of its own; without a fixed
-        // height the window collapses to the tab bar.
-        .frame(width: 560, height: 640)
+    private static func item<V: View>(_ view: V, _ label: String, _ symbol: String) -> NSTabViewItem {
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = .preferredContentSize
+        host.title = label  // becomes the window title when the tab is selected
+        let item = NSTabViewItem(viewController: host)
+        item.label = label
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        return item
     }
 }
 
-private struct SetupTab: View {
+// MARK: - General
+
+struct GeneralTab: View {
     var onChange: () -> Void
     @State private var apiKey = ""
     @State private var keySaved = Settings.shared.hasKeychainKey
@@ -33,43 +44,62 @@ private struct SetupTab: View {
 
     var body: some View {
         Form {
-            Section("OpenAI API key") {
+            Section {
                 HStack {
-                    SecureField(keySaved ? "Saved in the Keychain" : "sk-...", text: $apiKey)
+                    SecureField("API key", text: $apiKey, prompt: Text(keySaved ? "Saved in the Keychain" : "sk-…"))
                         .onSubmit(save)
                     Button(checking ? "Checking…" : "Save", action: save)
                         .disabled(checking || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                if let keyStatus {
-                    Text(keyStatus.text).font(.caption).foregroundStyle(keyStatus.color)
-                } else if !keySaved && Settings.shared.apiKey != nil {
-                    Text("Using OPENAI_API_KEY from the environment.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Section("Permissions") {
-                ForEach(Permission.allCases) { p in
-                    HStack(alignment: .top) {
-                        Image(systemName: granted[p] == true ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            .foregroundStyle(granted[p] == true ? .green : .orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.title).bold()
-                            Text(p.explanation).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        if granted[p] != true { Button("Grant…") { p.request() } }
+            } header: {
+                Text("OpenAI")
+            } footer: {
+                Group {
+                    if let keyStatus {
+                        Text(keyStatus.text).foregroundStyle(keyStatus.color)
+                    } else if !keySaved && Settings.shared.apiKey != nil {
+                        Text("Using OPENAI_API_KEY from the environment.")
+                    } else {
+                        Text("Stored in your Keychain and sent only to OpenAI.")
                     }
                 }
-                Text("After granting Accessibility, quit and reopen sawt.").font(.caption).foregroundStyle(.secondary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
+
             Section {
-                Text("Hold the right Command key and speak. The text is typed where your cursor is. Release to finish.")
-                    .font(.caption)
-                Text("When screen context is on, the text visible in the window you dictate into is sent to OpenAI with your audio.")
-                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(Permission.allCases) { p in
+                    LabeledContent {
+                        if granted[p] == true {
+                            Label("Granted", systemImage: "checkmark.circle.fill")
+                                .labelStyle(.iconOnly)
+                                .foregroundStyle(.green)
+                                .help("Granted")
+                        } else {
+                            Button("Grant…") { p.request() }
+                        }
+                    } label: {
+                        Text(p.title)
+                        Text(p.explanation)
+                    }
+                }
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text("After granting Accessibility, quit and reopen sawt.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Text("Hold the right Command key and speak. The text is typed where your cursor is. Release the key to finish.")
+            } header: {
+                Text("How to use")
             }
         }
         .formStyle(.grouped)
+        .scrollDisabled(true)
+        .frame(width: SettingsWindow.width, height: 528)
         .onAppear {
             refresh()
             checkSavedKey()
@@ -118,7 +148,9 @@ private struct SetupTab: View {
     }
 }
 
-private struct TranscriptionTab: View {
+// MARK: - Transcription
+
+struct TranscriptionTab: View {
     var onChange: () -> Void
     @State private var microphone = Settings.shared.microphoneUID ?? ""
     @State private var contextEnabled = Settings.shared.contextEnabled
@@ -131,44 +163,100 @@ private struct TranscriptionTab: View {
 
     var body: some View {
         Form {
-            Picker("Microphone", selection: $microphone) {
-                Text("System default").tag("")
-                ForEach(devices, id: \.uid) { Text($0.name).tag($0.uid) }
+            Section("Microphone") {
+                Picker("Input", selection: $microphone) {
+                    Text("System default").tag("")
+                    ForEach(devices, id: \.uid) { Text($0.name).tag($0.uid) }
+                }
+                .onChange(of: microphone) { _, v in Settings.shared.microphoneUID = v.isEmpty ? nil : v }
+
+                Picker("Noise reduction", selection: $noise) {
+                    Text("Off").tag("off")
+                    Text("Headset").tag("near_field")
+                    Text("Laptop or room microphone").tag("far_field")
+                }
+                .onChange(of: noise) { _, v in Settings.shared.noiseReduction = v; onChange() }
             }
-            .onChange(of: microphone) { _, v in Settings.shared.microphoneUID = v.isEmpty ? nil : v }
 
-            Picker("Noise reduction", selection: $noise) {
-                Text("Off").tag("off")
-                Text("Headset (near field)").tag("near_field")
-                Text("Laptop or room microphone (far field)").tag("far_field")
+            Section {
+                Toggle("Use screen text as context", isOn: $contextEnabled)
+                    .onChange(of: contextEnabled) { _, v in Settings.shared.contextEnabled = v }
+                Toggle("Accurate text recognition", isOn: $accurateOCR)
+                    .onChange(of: accurateOCR) { _, v in Settings.shared.accurateOCR = v }
+                    .disabled(!contextEnabled)
+            } header: {
+                Text("Screen context")
+            } footer: {
+                Text("The text visible in the window you dictate into is sent to OpenAI with your audio, so names and terms are spelled correctly. The screenshot itself stays on this Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .onChange(of: noise) { _, v in Settings.shared.noiseReduction = v; onChange() }
 
-            Toggle("Use screen text as context", isOn: $contextEnabled)
-                .onChange(of: contextEnabled) { _, v in Settings.shared.contextEnabled = v }
-            Toggle("Accurate text recognition (recommended)", isOn: $accurateOCR)
-                .onChange(of: accurateOCR) { _, v in Settings.shared.accurateOCR = v }
-                .disabled(!contextEnabled)
+            Section {
+                Picker("Latency", selection: $delay) {
+                    Text("Minimal").tag("minimal")
+                    Text("Low").tag("low")
+                    Text("Medium").tag("medium")
+                    Text("High").tag("high")
+                    Text("Extra high").tag("xhigh")
+                }
+                .onChange(of: delay) { _, v in Settings.shared.delay = v }
 
-            Picker("Latency", selection: $delay) {
-                Text("Minimal").tag("minimal")
-                Text("Low").tag("low")
-                Text("Medium").tag("medium")
-                Text("High (most accurate)").tag("high")
-                Text("Extra high").tag("xhigh")
+                TextField("Languages", text: $languages, prompt: Text("Any"))
+                    .onChange(of: languages) { _, v in Settings.shared.languagesText = v }
+            } header: {
+                Text("Recognition")
+            } footer: {
+                Text("Higher latency shows text later and can be more accurate. Languages: codes such as en, de; empty means any language.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            .onChange(of: delay) { _, v in Settings.shared.delay = v }
 
-            TextField("Languages", text: $languages, prompt: Text("e.g. en, de (empty: any)"))
-                .onSubmit { Settings.shared.languagesText = languages }
-                .onChange(of: languages) { _, v in Settings.shared.languagesText = v }
-
-            Toggle("Debug log (timings and transcripts)", isOn: $debugLog)
-                .onChange(of: debugLog) { _, v in Settings.shared.debugLog = v }
-            if debugLog {
-                Text(Log.fileURL.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Section {
+                Toggle("Debug log", isOn: $debugLog)
+                    .onChange(of: debugLog) { _, v in Settings.shared.debugLog = v }
+            } header: {
+                Text("Troubleshooting")
+            } footer: {
+                Text(debugLog ? "Timings and transcripts are written to \(Log.fileURL.path)."
+                              : "Writes timings and transcripts to a log file. Off by default.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
         .formStyle(.grouped)
+        .scrollDisabled(true)
+        .frame(width: SettingsWindow.width, height: 600)
+    }
+}
+
+// MARK: - About
+
+struct AboutTab: View {
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development build"
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+            Text("sawt").font(.title).bold()
+            Text("Version \(version)").foregroundStyle(.secondary)
+            Text("Live dictation that reads your screen to spell names right.\nsawt (صوت) is Arabic for \"voice\".")
+                .multilineTextAlignment(.center)
+                .padding(.top, 4)
+            Link("github.com/angelol/sawt", destination: URL(string: "https://github.com/angelol/sawt")!)
+                .padding(.top, 4)
+            Text("Copyright 2026 Angelo Laub. Apache License 2.0.\nTranscription by OpenAI gpt-live-transcribe.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 8)
+        }
+        .padding(24)
+        .frame(width: SettingsWindow.width, height: 360)
     }
 }

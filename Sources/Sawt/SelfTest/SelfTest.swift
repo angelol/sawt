@@ -33,7 +33,7 @@ enum SelfTest {
         case "--self-test-cursor": cursor(Array(args.dropFirst(2)))
         case "--self-test-live": live(Array(args.dropFirst(2)))
         case "--self-test-ocr": ocr(args.count > 2 ? args[2] : "Tests/fixtures/slack-context.txt")
-        case "--render-settings": renderSettings(dir: args.count > 2 ? args[2] : ".")
+        case "--render-settings": renderSettings(dir: args.count > 2 ? args[2] : ".", dark: args.contains("--dark"))
         default: fail("unknown self-test \(args[1])")
         }
     }
@@ -421,22 +421,28 @@ enum SelfTest {
 
     // MARK: - Settings window rendering
 
-    private static func renderSettings(dir: String) {
-        _ = NSApplication.shared
-        for (index, name) in ["setup", "transcription"].enumerated() {
-            let view = NSHostingView(rootView: SettingsView(initialTab: index, onChange: {}))
-            let size = view.fittingSize
-            view.frame = NSRect(origin: .zero, size: size)
-            let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
-            window.contentView = view
-            view.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fail("no bitmap") }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let path = (dir as NSString).appendingPathComponent("settings-\(name).png")
+    private static func renderSettings(dir: String, dark: Bool) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let window = SettingsWindow.make(onChange: {})
+        if dark { window.appearance = NSAppearance(named: .darkAqua) }
+        // Off-screen, so nothing appears on the user's screen.
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderFront(nil)
+        guard let tabs = window.contentViewController as? NSTabViewController else { fail("no tab view controller") }
+        for (index, item) in tabs.tabViewItems.enumerated() {
+            tabs.selectedTabViewItemIndex = index
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            // The theme frame includes the title bar and the toolbar.
+            guard let frameView = window.contentView?.superview,
+                  let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else { fail("no bitmap") }
+            frameView.cacheDisplay(in: frameView.bounds, to: rep)
+            let name = item.label.lowercased()
+            let path = (dir as NSString).appendingPathComponent("settings-\(name)\(dark ? "-dark" : "").png")
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            print("\(name): \(Int(size.width))x\(Int(size.height)) -> \(path)")
-            if size.height < 200 { fail("\(name) tab is only \(Int(size.height)) points high") }
+            let size = window.frame.size
+            print("\(name): window \(Int(size.width))x\(Int(size.height)) -> \(path)")
+            if size.height < 250 { fail("\(name) tab is only \(Int(size.height)) points high") }
         }
         exit(0)
     }

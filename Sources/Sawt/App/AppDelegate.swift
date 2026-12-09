@@ -107,17 +107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showSettings() {
         if settingsWindow == nil {
-            let view = SettingsView(onChange: { [weak self] in
+            settingsWindow = SettingsWindow.make(onChange: { [weak self] in
                 self?.controller.settingsChanged()
                 self?.lastMessage = nil
                 self?.update()
             })
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "sawt"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            settingsWindow = window
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
