@@ -1,0 +1,478 @@
+import Cocoa
+import SawtCore
+
+/// Runs a dictation from right-Command press to the final text (R1–R6).
+///
+/// Everything here runs on the main thread. One dictation at a time: a press
+/// while the previous dictation is still waiting for its final transcript is
+/// ignored.
+final class DictationController {
+    enum Phase { case idle, recording, finishing }
+
+    private(set) var phase: Phase = .idle {
+        didSet { if phase != oldValue { onPhaseChange?(phase) } }
+    }
+    var onPhaseChange: ((Phase) -> Void)?
+
+    let hotkey = HotkeyMonitor()
+    private let recorder: AudioSource
+    private let typer: TextSink
+    private let contextSource: ContextSource
+    private let cursorSource: CursorSource
+    /// Process ID and name of the app that receives the text.
+    private let frontmostApp: () -> (pid: pid_t, name: String)
+    private let connections = ConnectionProvider()
+    private var dictation: Dictation?
+    private var nextId = 1
+
+    /// For the leading space (R6.4.3) when the app can't tell what is before the
+    /// cursor: the app and last typed character of the previous dictation, and
+    /// whether the user pressed a key or clicked since then.
+    private var previous: (pid: pid_t, endsWithText: Bool)?
+    private var inputSincePrevious = false
+
+    /// Longest wait for the final transcript after the commit.
+    private static let finalTimeout: TimeInterval = 30
+    /// OCR gives up after this long and the dictation continues without context (R3.4).
+    /// Audio is buffered meanwhile, so a longer wait delays the text but loses nothing.
+    private static let contextTimeout: TimeInterval = 1.0
+    /// If the session isn't ready this long after the press, retry once on a new connection.
+    private static let sessionReadyTimeout: TimeInterval = 4
+    /// The API rejects a commit with less audio than this ("Expected at least 100ms").
+    private static let minimumCommitBytes = AudioFormat.bytes(forMilliseconds: 100)
+
+    /// State of one dictation.
+    private final class Dictation {
+        let id: Int
+        let start = Date()
+        let targetPid: pid_t
+        let targetName: String
+        var client: RealtimeClient
+        var contextDone = false
+        var context: ScreenContext?
+        var sessionEventId: String?
+        var retriedWithoutContext = false
+        /// session.update sent; audio is streamed right behind it (the socket keeps order).
+        var streaming = false
+        /// session.updated received.
+        var sessionReady = false
+        /// Audio sent before session.updated; resent if the connection has to be replaced.
+        var unconfirmedAudio: [Data] = []
+        var reconnected = false
+        var commitEventId: String?
+        var pendingAudio: [Data] = []
+        var bytesSent = 0
+        var released = false
+        var committed = false
+        var planner = TypingPlanner()
+        var opsIssued = false
+        var focusLost = false
+        var finalTimer: DispatchWorkItem?
+        var loggedFirstChunk = false
+        var loggedFirstDelta = false
+
+        init(id: Int, targetPid: pid_t, targetName: String, client: RealtimeClient) {
+            self.id = id; self.targetPid = targetPid; self.targetName = targetName; self.client = client
+        }
+
+        func ms() -> Int { Int(Date().timeIntervalSince(start) * 1000) }
+    }
+
+    init(recorder: AudioSource = AudioRecorder(),
+         typer: TextSink = Typer(),
+         contextSource: ContextSource = ScreenContextSource(),
+         cursorSource: CursorSource = AccessibilityCursorSource(),
+         frontmostApp: @escaping () -> (pid: pid_t, name: String) = {
+             let app = NSWorkspace.shared.frontmostApplication
+             return (app?.processIdentifier ?? 0, app?.localizedName ?? "unknown app")
+         }) {
+        self.recorder = recorder
+        self.typer = typer
+        self.contextSource = contextSource
+        self.cursorSource = cursorSource
+        self.frontmostApp = frontmostApp
+        hotkey.onPress = { [weak self] in self?.press() }
+        hotkey.onRelease = { [weak self] in self?.release() }
+        hotkey.onOtherKeyDuringHold = { [weak self] code, cmd in self?.otherKey(code: code, commandFlag: cmd) }
+        hotkey.onUserInput = { [weak self] in self?.inputSincePrevious = true }
+        typer.onFocusLost = { [weak self] in
+            guard let d = self?.dictation else { return }
+            d.focusLost = true
+            Log.info("dictation \(d.id): frontmost app changed; typing stopped")
+        }
+        recorder.onChunk = { [weak self] data in
+            DispatchQueue.main.async { self?.audioChunk(data) }
+        }
+    }
+
+    /// Starts listening for the hotkey. Returns false without the Accessibility permission.
+    @discardableResult
+    func start() -> Bool {
+        let ok = hotkey.start()
+        connections.prepareSpare(apiKey: Settings.shared.apiKey)
+        return ok
+    }
+
+    /// Opens the pre-opened connection without starting the hotkey (self-test).
+    func prepareConnections() {
+        connections.prepareSpare(apiKey: Settings.shared.apiKey)
+    }
+
+    func settingsChanged() {
+        connections.discardSpare()
+        connections.prepareSpare(apiKey: Settings.shared.apiKey)
+    }
+
+    // MARK: - Hotkey
+
+    func press() {
+        guard phase == .idle, dictation == nil else {
+            Log.info("right Command pressed while the previous dictation is still finishing; ignored")
+            return
+        }
+        guard let apiKey = Settings.shared.apiKey else {
+            Notifier.post("sawt: no API key", "Add your OpenAI API key in sawt's settings.", openSettings: true)
+            return
+        }
+        let app = frontmostApp()
+        let d = Dictation(id: nextId, targetPid: app.pid, targetName: app.name,
+                          client: connections.take(apiKey: apiKey))
+        nextId += 1
+        dictation = d
+        phase = .recording
+        typer.begin(targetPid: d.targetPid)
+        Log.debug("dictation \(d.id): right Command down, target \(d.targetName)")
+        decideLeadingSpace(d)
+
+        // Microphone first, so the first words are recorded (R2.3).
+        do {
+            let device = Settings.shared.microphoneUID.flatMap(AudioRecorder.device(withUID:))
+            try recorder.start(deviceID: device?.id)
+            Log.debug("dictation \(d.id): +\(d.ms()) ms microphone started")
+        } catch {
+            fail(d, "Microphone could not be started: \(error.localizedDescription)")
+            return
+        }
+
+        // Screen context in parallel (R2.2, R3).
+        if Settings.shared.contextEnabled && contextSource.isAvailable {
+            let pid = d.targetPid, accurate = Settings.shared.accurateOCR, source = contextSource
+            Task {
+                let result = await source.capture(pid: pid, accurate: accurate, timeout: Self.contextTimeout)
+                await MainActor.run { self.contextFinished(d, result) }
+            }
+        } else {
+            d.contextDone = true
+            Log.debug("dictation \(d.id): screen context \(Settings.shared.contextEnabled ? "unavailable (no Screen Recording permission)" : "turned off")")
+        }
+
+        // Connection (R2.4).
+        attach(d.client, to: d)
+        if d.client.openedAt != nil { configureSessionIfReady(d) }
+        scheduleSessionCheck(d)
+    }
+
+    /// A pre-opened connection can be dead (e.g. after sleep) without having
+    /// reported it. If the session isn't ready in time, retry once on a new connection.
+    private func scheduleSessionCheck(_ d: Dictation) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sessionReadyTimeout) { [weak self] in
+            guard let self, self.dictation === d, !d.sessionReady else { return }
+            guard !d.reconnected, let apiKey = Settings.shared.apiKey else {
+                self.fail(d, "Could not connect to OpenAI.")
+                return
+            }
+            Log.info("dictation \(d.id): session not ready after \(Int(Self.sessionReadyTimeout)) s; reconnecting")
+            d.reconnected = true
+            d.client.onEvent = nil
+            d.client.onOpen = nil
+            d.client.onClose = nil
+            d.client.close()
+            self.connections.discardSpare()
+            d.client = self.connections.take(apiKey: apiKey)
+            d.sessionEventId = nil
+            // Everything sent on the dead connection is sent again on the new one.
+            d.streaming = false
+            d.bytesSent -= d.unconfirmedAudio.reduce(0) { $0 + $1.count }
+            d.pendingAudio = d.unconfirmedAudio + d.pendingAudio
+            d.unconfirmedAudio = []
+            d.committed = false
+            d.commitEventId = nil
+            d.finalTimer?.cancel()
+            self.attach(d.client, to: d)
+            self.scheduleSessionCheck(d)
+        }
+    }
+
+    /// R6.4.3: start with a space when the text continues non-whitespace text.
+    /// Asks the app first; if it doesn't answer, continues the previous dictation
+    /// only if it went to the same app and the user hasn't typed or clicked since.
+    private func decideLeadingSpace(_ d: Dictation) {
+        let fallback = previous.map { $0.pid == d.targetPid && $0.endsWithText } == true && !inputSincePrevious
+        d.planner.leadingSpace = fallback
+        let pid = d.targetPid, source = cursorSource
+        DispatchQueue.global(qos: .userInitiated).async {
+            let before = source.characterBefore(pid: pid)
+            DispatchQueue.main.async {
+                guard self.dictation === d else { return }
+                switch before {
+                case .text: d.planner.leadingSpace = true
+                case .startOrWhitespace: d.planner.leadingSpace = false
+                case .unknown: break
+                }
+                Log.debug("dictation \(d.id): +\(d.ms()) ms character before cursor: \(before); leading space: \(d.planner.leadingSpace)\(before == .unknown ? " (from previous dictation)" : "")")
+            }
+        }
+    }
+
+    func release() {
+        guard let d = dictation, !d.released else { return }
+        d.released = true
+        phase = .finishing
+        recorder.stop()
+        Log.debug("dictation \(d.id): +\(d.ms()) ms right Command up")
+        // Chunks already converted are queued on the main thread; commit after them.
+        DispatchQueue.main.async { [weak self] in self?.commitIfReady(d) }
+    }
+
+    /// R1.3: another key while right Command is held and nothing typed yet → it was a shortcut.
+    func otherKey(code: Int64, commandFlag: Bool) {
+        Log.debug("key \(code) pressed while right Command held (Command flag \(commandFlag ? "set" : "not set"))")
+        guard let d = dictation, !d.released, !d.opsIssued else { return }
+        Log.info("dictation \(d.id): cancelled, right Command was used for a shortcut")
+        cancel(d)
+    }
+
+    // MARK: - Context and session
+
+    private func contextFinished(_ d: Dictation, _ result: Result<ContextCapture.Result, ContextCapture.Failure>) {
+        guard dictation === d else { return }
+        switch result {
+        case .success(let r):
+            d.context = ScreenContext(ocrText: r.text)
+            Log.debug("dictation \(d.id): +\(d.ms()) ms screen context ready: capture \(r.captureMs) ms, OCR \(r.ocrMs) ms, \(r.text.count) characters, \(d.context!.keywords.count) keywords")
+        case .failure(let f):
+            Log.info("dictation \(d.id): continuing without screen context: \(f)")
+        }
+        d.contextDone = true
+        configureSessionIfReady(d)
+    }
+
+    private func attach(_ client: RealtimeClient, to d: Dictation) {
+        client.onOpen = { [weak self] in
+            guard let self, self.dictation === d else { return }
+            Log.debug("dictation \(d.id): +\(d.ms()) ms connection open")
+            self.configureSessionIfReady(d)
+        }
+        client.onEvent = { [weak self] event, _ in
+            guard let self, self.dictation === d else { return }
+            self.handle(event, d)
+        }
+        client.onClose = { [weak self] error in
+            guard let self, self.dictation === d else { return }
+            let reason = error?.localizedDescription ?? "connection closed"
+            self.fail(d, "Connection to OpenAI lost: \(reason)")
+        }
+    }
+
+    /// `minimal`: the retry after a rejected session update (R4.4) sends only the
+    /// model, so neither the screen context nor a bad setting can block dictation.
+    private func configureSessionIfReady(_ d: Dictation, minimal: Bool = false) {
+        guard dictation === d, d.client.openedAt != nil, d.contextDone else { return }
+        guard d.sessionEventId == nil || minimal else { return }
+        let s = Settings.shared
+        var config = TranscriptionConfig()
+        if !minimal {
+            config.languages = s.languages
+            config.delay = s.delay
+            config.noiseReduction = s.noiseReduction == "off" ? nil : s.noiseReduction
+            config.prompt = d.context?.prompt
+            config.keywords = d.context?.keywords
+        }
+        d.sessionEventId = d.client.updateSession(config)
+        if !d.streaming {
+            d.streaming = true
+            Log.debug("dictation \(d.id): +\(d.ms()) ms session update sent; sending \(d.pendingAudio.count) buffered chunks")
+            for chunk in d.pendingAudio { send(chunk, d) }
+            d.pendingAudio.removeAll()
+            if d.released { commitIfReady(d) }
+        }
+    }
+
+    // MARK: - Events
+
+    private func handle(_ event: ServerEvent, _ d: Dictation) {
+        switch event {
+        case .sessionUpdated:
+            guard !d.sessionReady else { return }
+            d.sessionReady = true
+            d.unconfirmedAudio.removeAll()
+            Log.debug("dictation \(d.id): +\(d.ms()) ms session confirmed")
+
+        case let .error(type, code, message, clientEventId):
+            Log.info("dictation \(d.id): API error \(type)/\(code ?? "-"): \(message)")
+            if clientEventId != nil, clientEventId == d.commitEventId {
+                // The commit was rejected (e.g. too little audio): nothing to transcribe.
+                end(d)
+            } else if clientEventId != nil, clientEventId == d.sessionEventId {
+                if !d.retriedWithoutContext {
+                    // R4.4: retry once with only the model set.
+                    d.retriedWithoutContext = true
+                    configureSessionIfReady(d, minimal: true)
+                    let aboutContext = message.contains("prompt") || message.contains("keywords")
+                    if !aboutContext {
+                        Notifier.post("sawt: a setting was rejected by OpenAI",
+                                      "Dictating with default settings. Check the settings. OpenAI said: \(Self.shorten(message))")
+                    }
+                } else {
+                    fail(d, "OpenAI rejected the session settings: \(Self.shorten(message))")
+                }
+            } else if type == "invalid_request_error" && code == "invalid_api_key" {
+                fail(d, "OpenAI rejected the API key. Check it in sawt's settings.", openSettings: true)
+            }
+
+        case let .committed(itemId, _):
+            d.planner.committed(itemId: itemId)
+
+        case let .delta(itemId, text):
+            if !d.loggedFirstDelta {
+                d.loggedFirstDelta = true
+                Log.debug("dictation \(d.id): +\(d.ms()) ms first transcript delta")
+            }
+            apply(d.planner.delta(itemId: itemId, text: text), d)
+
+        case let .completed(itemId, transcript):
+            Log.debug("dictation \(d.id): +\(d.ms()) ms final transcript: \(transcript)")
+            apply(d.planner.completed(itemId: itemId, transcript: transcript), d)
+            finishIfDone(d)
+
+        case let .failed(itemId, message):
+            Log.info("dictation \(d.id): transcription failed: \(message)")
+            apply(d.planner.failed(itemId: itemId), d)
+            finishIfDone(d)
+
+        case .sessionCreated, .other:
+            break
+        }
+    }
+
+    private func apply(_ ops: [TypingOp], _ d: Dictation) {
+        guard !ops.isEmpty, !d.focusLost else { return }
+        let first = !d.opsIssued
+        d.opsIssued = true
+        let receivedMs = d.ms()
+        typer.apply(ops) { [weak self] in
+            if first, self?.dictation === d {
+                Log.debug("dictation \(d.id): +\(d.ms()) ms first text typed (\(d.ms() - receivedMs) ms after it arrived)")
+            }
+        }
+    }
+
+    // MARK: - Audio
+
+    private func audioChunk(_ data: Data) {
+        guard let d = dictation, !d.committed else { return }
+        if !d.loggedFirstChunk {
+            d.loggedFirstChunk = true
+            Log.debug("dictation \(d.id): +\(d.ms()) ms first audio chunk")
+        }
+        if d.streaming { send(data, d) } else { d.pendingAudio.append(data) }
+    }
+
+    private func send(_ data: Data, _ d: Dictation) {
+        d.client.appendAudio(data)
+        d.bytesSent += data.count
+        if !d.sessionReady { d.unconfirmedAudio.append(data) }
+    }
+
+    // MARK: - Finishing
+
+    /// One dictation is one audio turn: commit once, after the key is released.
+    private func commitIfReady(_ d: Dictation) {
+        guard dictation === d, d.released, d.streaming, !d.committed else { return }
+        d.committed = true
+        guard d.bytesSent >= Self.minimumCommitBytes else {
+            // R5.3.1: never commit an empty (or too short) buffer.
+            Log.debug("dictation \(d.id): only \(d.bytesSent) bytes of audio; nothing to commit")
+            end(d)
+            return
+        }
+        d.commitEventId = d.client.commit()
+        let seconds = Double(d.bytesSent) / Double(AudioFormat.bytes(forMilliseconds: 1000))
+        Log.debug(String(format: "dictation \(d.id): +\(d.ms()) ms commit sent (%.1f s of audio)", seconds))
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self, self.dictation === d else { return }
+            self.fail(d, "No final transcript from OpenAI within \(Int(Self.finalTimeout)) seconds.")
+        }
+        d.finalTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.finalTimeout, execute: timer)
+    }
+
+    private func finishIfDone(_ d: Dictation) {
+        guard d.committed, d.planner.allTurnsFinished else { return }
+        end(d)
+    }
+
+    /// Ends the dictation after the typer has applied everything queued.
+    private func end(_ d: Dictation) {
+        guard dictation === d else { return }
+        if let last = d.planner.typedText.last, !d.focusLost {
+            previous = (d.targetPid, !last.isWhitespace)
+            inputSincePrevious = false
+        }
+        d.finalTimer?.cancel()
+        dictation = nil
+        d.client.onClose = nil
+        d.client.close()
+        if d.planner.skippedCorrections > 0 {
+            Log.info("dictation \(d.id): final transcript differed from the typed text by more than \(d.planner.maxCorrection) characters; correction skipped")
+            Log.debug("dictation \(d.id): typed: \(d.planner.typedText)")
+        }
+        typer.flush { [weak self] in
+            guard let self else { return }
+            if d.focusLost {
+                self.copyToClipboard(d.planner.fullText,
+                                     reason: "You switched apps during the dictation, so typing stopped.")
+            }
+            Log.debug("dictation \(d.id): +\(d.ms()) ms done")
+            if self.dictation == nil { self.phase = .idle }
+            self.connections.prepareSpare(apiKey: Settings.shared.apiKey)
+        }
+    }
+
+    private func cancel(_ d: Dictation) {
+        if d.opsIssued { previous = nil }
+        recorder.stop()
+        typer.halt()
+        d.finalTimer?.cancel()
+        d.client.onClose = nil
+        d.client.close()
+        dictation = nil
+        phase = .idle
+        connections.prepareSpare(apiKey: Settings.shared.apiKey)
+    }
+
+    /// N4: show the error; keep typed text; put any transcript on the clipboard.
+    private func fail(_ d: Dictation, _ message: String, openSettings: Bool = false) {
+        guard dictation === d else { return }
+        Log.info("dictation \(d.id): \(message)")
+        recorder.stop()
+        let text = d.planner.fullText
+        cancel(d)
+        if !text.isEmpty {
+            copyToClipboard(text, reason: message)
+        } else {
+            Notifier.post("sawt: dictation failed", message, openSettings: openSettings)
+        }
+    }
+
+    private static func shorten(_ text: String, to limit: Int = 160) -> String {
+        text.count <= limit ? text : String(text.prefix(limit)) + "…"
+    }
+
+    private func copyToClipboard(_ text: String, reason: String) {
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        Notifier.post("sawt: transcript copied to the clipboard", reason)
+    }
+}

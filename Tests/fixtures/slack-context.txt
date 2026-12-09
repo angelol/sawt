@@ -1,0 +1,36 @@
+Slack | #platform-infra | Acme Engineering
+Channels
+# announcements
+# platform-infra
+# random
+# release-train
+Direct messages
+Tomasz Szczepański
+Adaeze Oyelaran
+Mirjam Vlietstra
+Joaquín Ibarguren
+#platform-infra
+Topic: Infra changes, rollouts and on-call handover. Runbooks in Notion.
+Mirjam Vlietstra 9:12 AM
+Morning all. Reminder that the change freeze for the holidays starts on December 19. Anything that needs to ship before then should be on the release train board by Wednesday.
+Joaquín Ibarguren 9:20 AM
+Thanks. I have two items for the train: the Grafana dashboard cleanup and the alert routing change for PagerDuty. Both are small.
+Mirjam Vlietstra 9:24 AM
+Sounds good. Please link the tickets in the thread so release management can track them.
+Joaquín Ibarguren 9:31 AM
+Done, see the thread.
+Tomasz Szczepański 10:02 AM
+Status on the Qdrant migration: the new cluster is up in eu-central and replication is running. We still need the Temporal workers to be redeployed with the new connection string before we can switch reads over.
+Adaeze Oyelaran 10:15 AM
+I can take the Temporal worker redeploy this afternoon. Is the config change in the Helm chart already merged?
+Tomasz Szczepański 10:17 AM
+Not yet, the PR is waiting for review: SAWT-1192. It also bumps the Zitadel client library because the old one is deprecated.
+Adaeze Oyelaran 10:21 AM
+OK, I will review SAWT-1192 after lunch. After that I can do the redeploy and we can switch reads on Thursday.
+Mirjam Vlietstra 10:40 AM
+Please also update the runbook in Notion once the switch is done, so on-call knows which cluster is primary.
+Tomasz Szczepański 11:05 AM
+Will do. One more thing: the Vaultwarden backup job failed twice last night, probably the same disk quota issue as last month. I opened OPS-877 for it.
+Joaquín Ibarguren 11:12 AM
+I looked at OPS-877, the quota is fine now but the retention policy keeps 90 days of snapshots. We could reduce it to 30.
+Message #platform-infra

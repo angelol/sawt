@@ -51,9 +51,9 @@ These steps start together, in parallel, the moment right Command goes down:
 
 ### R4. Passing context to the model
 
-- R4.1 Send the OCR text as the session's `prompt` (`audio.input.transcription.prompt`) with a short fixed prefix, e.g. "Text visible on the user's screen while they dictate:".
-- R4.2 Do not send `keywords` in v1.
-- R4.3 The prompt has a length limit. The docs don't give a number; a request over the limit is rejected. sawt truncates the OCR text to a configured maximum length before sending. The maximum is found by testing (see Q1).
+- R4.1 Send the start of the OCR text as the session's `prompt` (`audio.input.transcription.prompt`) with a short fixed prefix: "Text visible on the user's screen while they dictate:".
+- R4.2 Send every distinct word of the OCR text as `keywords`, in order of first appearance, with surrounding punctuation and the characters the API forbids (`<`, `>`, CR, LF) removed. There is no selection or ranking, so this adds no measurable latency. (Changed during the build and approved by the user: the draft sent no keywords. See Q1.)
+- R4.3 The API rejects a `prompt` longer than 1024 characters (measured, see Q1). sawt cuts the prompt to fit, preferably at a line break. `keywords` had no limit in testing (10,240 keywords and 91,000 characters were accepted), so the keyword list is not cut.
 - R4.4 If the prompt is still rejected, retry the session once without a prompt so the dictation continues.
 - R4.5 Languages: by default send none. Settings can set `languages` (e.g. `["en", "de"]`).
 
@@ -61,13 +61,12 @@ These steps start together, in parallel, the moment right Command goes down:
 
 - R5.1 Audio format: mono PCM16 at 24 kHz, as in the OpenAI examples.
 - R5.2 Hold the recorded audio in a local buffer until the session has accepted the context (R4). Then send the buffer and stream the rest of the audio live. This ensures the context applies to all of the audio. The cost is a short delay before audio reaches the model (see N2).
-- R5.3 Turn detection: none on the server (the model doesn't support `server_vad` or `semantic_vad`). As the OpenAI realtime transcription guide prescribes, sawt detects pauses in speech locally (client-side VAD) and sends `input_audio_buffer.commit` at each pause while recording continues. A dictation is therefore a series of turns. When right Command is released, sawt commits the last turn.
-- R5.3.1 sawt never commits an empty buffer (the API returns an error for that). If no audio was added since the last commit, no commit is sent.
-- R5.3.2 The pause length that ends a turn is tuned during the build. It must be long enough that turns don't split words or short hesitations.
+- R5.3 Turn detection: none on the server (the model doesn't support `server_vad` or `semantic_vad`). One dictation is one audio turn: sawt sends `input_audio_buffer.commit` once, when right Command is released. (Changed during the build and approved by the user: the draft committed at every pause, as the OpenAI guide suggests. Testing showed that `gpt-live-transcribe` treats each turn as a separate sentence, so a commit at a pause inside a sentence breaks it: "…to Jana Kowalski." / "At Acme GmbH…". Partial text still streams live within a single turn, so one turn per dictation loses nothing.)
+- R5.3.1 sawt never commits less than 100 ms of audio: the API rejects such a commit ("Expected at least 100ms of audio"). A shorter press ends the dictation without a commit. If the API still rejects a commit, the dictation ends quietly.
 - R5.4 `delay` is configurable in settings. Proposed default: `low`.
 - R5.5 The menu bar icon shows when sawt is recording.
-- R5.6 Dictations of at least 10 minutes must work without losing text. Committing at pauses (R5.3) keeps each turn short however long the dictation is.
-- R5.7 A Realtime session lasts at most 60 minutes. A pre-opened connection (R2.4) is replaced before it reaches that age, and never during a dictation.
+- R5.6 Dictations of at least 10 minutes must work without losing text. Tested with single turns of 7 and 11 minutes: partial text streamed throughout, the final transcript arrived about 0.75 s after the commit, and it matched the joined partial text exactly.
+- R5.7 A Realtime session lasts at most 60 minutes. A pre-opened connection (R2.4) is replaced before it reaches that age, and never during a dictation. If the session isn't ready 4 seconds after the key press (for example, a pre-opened connection died while the Mac slept), sawt retries once on a new connection; the recorded audio stays buffered.
 - R5.8 Noise reduction (`audio.input.noise_reduction`) is configurable in settings: off, `near_field` (headset) or `far_field` (laptop microphone). Proposed default: `far_field`.
 
 ### R6. Typing the text
@@ -78,7 +77,11 @@ These steps start together, in parallel, the moment right Command goes down:
 - R6.4 Text is typed in order. If deltas arrive faster than they can be typed, they are queued.
 - R6.4.1 Events from different turns can arrive out of order. sawt matches every event to its turn by `item_id` and types turns in the order they were spoken. Deltas of a later turn wait in the queue until the earlier turn's final transcript has been handled (R6.5).
 - R6.4.2 sawt inserts a space between turns where needed, so the end of one turn and the start of the next don't run together.
-- R6.5 Delta events only carry new text to append; the API has no event that replaces earlier text. The guide still warns that later output can correct earlier partial text. So when a turn's final transcript arrives (the `...completed` event), sawt compares it with what it has typed for that turn. If they differ, sawt deletes the differing end of the turn's typed text with Backspace and types the correct text. If they are the same, nothing more happens. Because turns are short (R5.3), these corrections stay small.
+- R6.4.3 The first delta of a dictation starts with a space. sawt drops that leading whitespace and starts the dictation with exactly one space only when the text continues non-whitespace text, so consecutive dictations don't run together ("correctly.And"). To decide, sawt reads the character before the cursor through Accessibility. If the app doesn't answer reliably, sawt adds the space only when the previous dictation went to the same app, ended in a non-whitespace character, and the user hasn't pressed a key or clicked since. Terminals (Ghostty, Terminal, iTerm2 and others) always count as not answering: they expose their whole scrollback and report position 0 whatever the cursor. A reported position 0 in a non-empty field also counts as not answering.
+- R6.5 Delta events only carry new text to append; the API has no event that replaces earlier text. The guide still warns that later output can correct earlier partial text. So when a turn's final transcript arrives (the `...completed` event), sawt compares it with what it has typed for that turn. If they differ, sawt deletes the differing end of the turn's typed text with Backspace and types the correct text. If they are the same, nothing more happens. In every test so far the final transcript equalled the joined deltas, so no correction was needed.
+- R6.5.1 A correction that would delete more than 40 characters is skipped: the typed text stays and the difference is written to the debug log. With one turn per dictation, an early difference would otherwise delete everything typed after it.
+- R6.8 A right Command press while the previous dictation is still waiting for its final transcript is ignored.
+- R6.9 If the final transcript doesn't arrive within 30 seconds of the commit, the dictation ends with an error notification (N4).
 - R6.6 If the frontmost application changes during a dictation, sawt stops typing at once. When the final transcript arrives, it is copied to the clipboard and a notification says so.
 - R6.7 If the transcript is empty (e.g. the key was held without speaking), nothing is typed.
 
@@ -88,8 +91,8 @@ These steps start together, in parallel, the moment right Command goes down:
 - Microphone selection.
 - Context on/off.
 - OCR recognition level (fast/accurate).
-- Maximum prompt length.
 - `delay`, `languages` and noise reduction.
+- Debug log on/off (N2.1, N3).
 
 ### R8. Permissions and first run
 
@@ -117,8 +120,9 @@ These steps start together, in parallel, the moment right Command goes down:
 
 ## Open questions
 
-- Q1. Prompt length limit: unknown until tested. If the OCR text of a typical window is much longer than the limit, simple truncation may drop the useful part. In that case we need a rule for which part to keep (e.g. the text closest to the cursor). That rule could be decided after measuring.
+- Q1. Resolved: the `prompt` limit is 1024 characters, much less than the text of a typical window. `keywords` has no practical limit. In a test with synthesized speech and Slack-like screen text, sending all distinct screen words as keywords got every name right (Adaeze, Tomasz, Qdrant, Zitadel, Mirjam, Vaultwarden), where no context got most of them wrong and the cut prompt missed the names after its cut. Sending both gave the best result, so sawt sends both (R4.1, R4.2). Confirmed by the user with their own voice and real OCR: "Sawt" was transcribed as "Salt" without it on screen and correctly with it on screen.
 - Q2. Resolved: typing while right Command is held works. A spike (since removed from the repo) typed the full test text, including shortcut letters, space, backtick, digits and Backspace, without firing any shortcut in Ghostty (plain shell prompt), Chrome, Slack and the other apps the user tried. Right Command stays the hotkey with live typing. Original question, kept for reference: Typing while Command is held: some apps may read the physical modifier state instead of the flags on the event. In those apps typed text could trigger shortcuts. This needs a test in common apps (browser, Slack, a code editor, Terminal, a native text field) before the rest is built. If it fails in apps the user relies on, the user decides between two options once the result is known: (a) keep right Command and type the text only after the key is released, which loses the live typing, or (b) keep live typing and use a different hotkey that isn't a modifier, such as F13 or Fn.
-- Q3. Does a `session.update` sent during a session apply to audio already sent? If yes, R5.2's buffering could be dropped and the first text would appear sooner. To be tested.
-- Q4. Long dictations: resolved by the OpenAI docs, no spike needed. The guide prescribes committing at pauses detected on the client (R5.3), and a session can last 60 minutes (R5.7). Left for the build: tuning the pause length (R5.3.2).
-- Q5. Two points the docs leave open, to check during the build: (a) The API reference says `delay` is "only supported with `gpt-realtime-whisper`", while the transcription guide uses it with `gpt-live-transcribe`. If the session rejects `delay`, drop the setting. (b) The docs say `gpt-transcribe` uses earlier turns as context, but don't say this for `gpt-live-transcribe`. The screen context (`prompt`) applies to every turn in the session either way.
+- Q3. Does a `session.update` sent during a session apply to audio already sent? Not tested. sawt waits for `session.updated` before sending audio (R5.2), which works either way.
+- Q4. Resolved: one turn per dictation (R5.3), tested up to 11 minutes (R5.6). A session can last 60 minutes (R5.7).
+- Q5. Resolved: (a) the session accepts `delay` with `gpt-live-transcribe`. (b) `gpt-live-transcribe` does not appear to use earlier turns as context: each turn starts a new sentence (see R5.3).
+- Q6. To confirm in the user's first run, from the debug log: the time from key press to the first audio chunk (microphone start-up), and that the event tap sees a physical key pressed while right Command is held (R1.3).
