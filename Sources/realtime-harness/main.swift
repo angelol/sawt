@@ -28,6 +28,7 @@ turns options:
   --truncate-ms N     cut all speech to its first N ms (very short key press)
   --context-file PATH text standing in for OCR output of the screen
   --context-as WHAT   prompt|keywords|both: how the context is sent (default keywords)
+  --app NAME          name of the app being dictated into (opens the prompt)
 
 common:
   --env PATH          .env file with OPENAI_API_KEY (default: ./.env)
@@ -59,6 +60,7 @@ var tailMs = 300
 var truncateMs: Int?
 var contextFile: String?
 var contextAs = "keywords"
+var appName: String?
 var envPath = ".env"
 var outDir = "harness-logs"
 
@@ -88,6 +90,7 @@ while let a = it.next() {
     case "--truncate-ms": truncateMs = Int(value(a))
     case "--context-file": contextFile = value(a)
     case "--context-as": contextAs = value(a)
+    case "--app": appName = value(a)
     case "--env": envPath = value(a)
     case "--out": outDir = value(a)
     case "-h", "--help": print(usage); exit(0)
@@ -339,7 +342,7 @@ func runTurns() {
     var config = TranscriptionConfig(prompt: prompt, delay: delay, noiseReduction: noise)
     if let contextFile {
         guard let text = try? String(contentsOfFile: contextFile, encoding: .utf8) else { fail("cannot read \(contextFile)") }
-        let ctx = ScreenContext(ocrText: text)
+        let ctx = ScreenContext(ocrText: text, appName: appName)
         if contextAs == "prompt" || contextAs == "both" { config.prompt = ctx.prompt }
         if contextAs == "keywords" || contextAs == "both" { config.keywords = ctx.keywords }
         log("context: prompt \(config.prompt?.count ?? 0) chars, \(config.keywords?.count ?? 0) keywords")

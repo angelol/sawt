@@ -33,7 +33,7 @@ flowchart LR
     R -->|text as you speak| T[Typed into the<br>focused field]
 ```
 
-- **Screen context.** When you press the key, sawt takes a screenshot of the frontmost window and recognizes its text on your Mac with Apple's Vision framework. The screenshot never leaves your Mac. The recognized text goes to the model as a prompt plus a list of keywords.
+- **Screen context.** When you press the key, sawt takes a screenshot of the frontmost window and recognizes its text on your Mac with Apple's Vision framework. The screenshot never leaves your Mac. The recognized text and the name of the app go to the model as a prompt plus a list of keywords.
 - **Live typing.** Audio streams to OpenAI's `gpt-live-transcribe` model over the Realtime API, and text is typed as it arrives. When you release the key, sawt checks the final transcript against what it typed and corrects any difference.
 - **Works in any app.** Text is typed with synthesized key events, not pasted, so your clipboard stays untouched. It works while right Command is held without triggering Command shortcuts. Right-Command shortcuts such as right Cmd+C still work.
 
@@ -94,7 +94,7 @@ After granting Accessibility, quit sawt from the menu bar and open it again.
 
 ## Privacy
 
-- Your audio and the text recognized on your screen are sent to OpenAI for transcription. The screenshot itself stays on your Mac and is never written to disk. You can turn screen context off in the settings.
+- Your audio, the text recognized on your screen and the name of the app you dictate into are sent to OpenAI for transcription. The screenshot itself stays on your Mac and is never written to disk. You can turn screen context off in the settings.
 - Your API key is stored in the macOS Keychain and sent only to OpenAI.
 - sawt keeps no audio, screenshots or transcripts after a dictation, unless you turn on the debug log.
 - sawt sees which key you press while right Command is held, to detect shortcuts. Between dictations it only notes *that* a key was pressed or the mouse was clicked, never which key.

@@ -163,7 +163,13 @@ final class DictationController {
             }
         } else {
             d.contextDone = true
-            Log.debug("dictation \(d.id): screen context \(Settings.shared.contextEnabled ? "unavailable (no Screen Recording permission)" : "turned off")")
+            if Settings.shared.contextEnabled {
+                // No Screen Recording permission: the app name is still useful context.
+                d.context = ScreenContext(ocrText: "", appName: d.targetName)
+                Log.debug("dictation \(d.id): no Screen Recording permission; sending only the app name")
+            } else {
+                Log.debug("dictation \(d.id): screen context turned off")
+            }
         }
 
         // Connection (R2.4).
@@ -248,10 +254,11 @@ final class DictationController {
         guard dictation === d else { return }
         switch result {
         case .success(let r):
-            d.context = ScreenContext(ocrText: r.text)
+            d.context = ScreenContext(ocrText: r.text, appName: d.targetName)
             Log.debug("dictation \(d.id): +\(d.ms()) ms screen context ready: capture \(r.captureMs) ms, OCR \(r.ocrMs) ms, \(r.text.count) characters, \(d.context!.keywords.count) keywords")
         case .failure(let f):
-            Log.info("dictation \(d.id): continuing without screen context: \(f)")
+            d.context = ScreenContext(ocrText: "", appName: d.targetName)
+            Log.info("dictation \(d.id): continuing without screen text (\(f)); sending only the app name")
         }
         d.contextDone = true
         configureSessionIfReady(d)
@@ -282,6 +289,7 @@ final class DictationController {
         let s = Settings.shared
         var config = TranscriptionConfig()
         if !minimal {
+            if let prompt = d.context?.prompt { Log.debug("dictation \(d.id): prompt starts: \(prompt.prefix(80).debugDescription)") }
             config.languages = s.languages
             config.delay = s.delay
             config.noiseReduction = s.noiseReduction == "off" ? nil : s.noiseReduction

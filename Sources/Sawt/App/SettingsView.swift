@@ -183,7 +183,7 @@ struct TranscriptionTab: View {
             } header: {
                 Text("Screen context")
             } footer: {
-                Text("The text visible in the window you dictate into is sent to OpenAI with your audio, so names and terms are spelled correctly. The screenshot itself stays on this Mac.")
+                Text("The name of the app you dictate into and the text visible in its window are sent to OpenAI with your audio, so names and terms are spelled correctly. The screenshot itself stays on this Mac.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

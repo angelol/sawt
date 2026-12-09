@@ -1,24 +1,44 @@
 import Foundation
 
-/// Turns OCR text of the frontmost window into transcription context (R4).
+/// Turns the name of the app being dictated into and the OCR text of its
+/// window into transcription context.
+///
+/// The prompt describes the scene, as OpenAI recommends for transcription
+/// prompts, instead of restating the task:
+///
+///     Text visible in the user's Slack window:
+///     <OCR text, cut to fit>
 public struct ScreenContext: Equatable, Sendable {
     /// The API rejects a `prompt` longer than this many characters
     /// (measured with the harness: "maximum length 1024").
     public static let promptLimit = 1024
-    public static let promptPrefix = "Text visible on the user's screen while they dictate:\n"
 
     public let ocrText: String
+    /// Name of the app that receives the text, e.g. "Slack".
+    public let appName: String?
 
-    public init(ocrText: String) {
+    public init(ocrText: String, appName: String? = nil) {
         self.ocrText = ocrText
+        let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.appName = (name?.isEmpty ?? true) ? nil : name
     }
 
-    /// Prefix plus OCR text, cut to the API limit at a line or word boundary.
+    /// The opening line(s) before the screen text.
+    var promptPrefix: String {
+        if let appName { return "Text visible in the user's \(appName) window:\n" }
+        return "Text visible on the user's screen:\n"
+    }
+
+    /// Scene description plus OCR text, cut to the API limit at a line or word boundary.
+    /// Without screen text, only the app is named; with neither, there is no prompt.
     public var prompt: String? {
         let text = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        let budget = Self.promptLimit - Self.promptPrefix.count
-        return Self.promptPrefix + Self.cut(text, toUTF16: budget)
+        if text.isEmpty {
+            return appName.map { "The user is dictating into \($0)." }
+        }
+        let prefix = promptPrefix
+        let budget = Self.promptLimit - prefix.utf16.count
+        return prefix + Self.cut(text, toUTF16: budget)
     }
 
     /// Every distinct word of the OCR text, in order of first appearance, with

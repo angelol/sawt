@@ -97,7 +97,7 @@ enum SelfTest {
         let context = FileContextSource(text: contextText)
         let controller = DictationController(recorder: audio, typer: sink, contextSource: context,
                                              cursorSource: FixedCursorSource(before: cursor),
-                                             frontmostApp: { (getpid(), "self-test") })
+                                             frontmostApp: { (getpid(), "Slack") })
         var finishedDictations = 0
         let started = Date()
         var pressed = false

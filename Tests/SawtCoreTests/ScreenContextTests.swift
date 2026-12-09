@@ -17,15 +17,35 @@ final class ScreenContextTests: XCTestCase {
 
     func testPromptRespectsLimit() {
         let text = String(repeating: "Invoice 4711 for Acme GmbH due Friday.\n", count: 100)
-        let prompt = ScreenContext(ocrText: text).prompt!
+        let ctx = ScreenContext(ocrText: text)
+        let prompt = ctx.prompt!
         XCTAssertLessThanOrEqual(prompt.utf16.count, ScreenContext.promptLimit)
-        XCTAssertTrue(prompt.hasPrefix(ScreenContext.promptPrefix))
+        XCTAssertTrue(prompt.hasPrefix(ctx.promptPrefix))
         // Cut at a line boundary.
         XCTAssertTrue(prompt.hasSuffix("Friday."))
     }
 
     func testShortTextUnchanged() {
-        XCTAssertEqual(ScreenContext(ocrText: "  hello  ").prompt, ScreenContext.promptPrefix + "hello")
+        XCTAssertEqual(ScreenContext(ocrText: "  hello  ").prompt,
+                       "Text visible on the user's screen:\nhello")
         XCTAssertNil(ScreenContext(ocrText: " \n ").prompt)
+    }
+
+    func testAppNameOpensThePrompt() {
+        XCTAssertEqual(ScreenContext(ocrText: "#platform-infra\nTomasz: hi", appName: "Slack").prompt,
+                       "Text visible in the user's Slack window:\n#platform-infra\nTomasz: hi")
+    }
+
+    func testAppNameWithoutScreenText() {
+        XCTAssertEqual(ScreenContext(ocrText: "", appName: "Ghostty").prompt, "The user is dictating into Ghostty.")
+        XCTAssertNil(ScreenContext(ocrText: "", appName: "  ").prompt)
+        XCTAssertEqual(ScreenContext(ocrText: "", appName: "Ghostty").keywords, [])
+    }
+
+    func testPromptWithAppNameRespectsLimit() {
+        let text = String(repeating: "Invoice 4711 for Acme GmbH due Friday.\n", count: 100)
+        let prompt = ScreenContext(ocrText: text, appName: "Microsoft Outlook").prompt!
+        XCTAssertLessThanOrEqual(prompt.utf16.count, ScreenContext.promptLimit)
+        XCTAssertTrue(prompt.hasPrefix("Text visible in the user's Microsoft Outlook window:\n"))
     }
 }

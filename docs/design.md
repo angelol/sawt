@@ -56,7 +56,7 @@ sequenceDiagram
 ```
 
 1. **Key press.** sawt remembers the frontmost app, starts the microphone, starts the screenshot and OCR, and takes a pre-opened WebSocket connection. Audio is buffered from the start, so nothing is lost while the context is prepared.
-2. **Context.** The screenshot covers only the frontmost window. Vision recognizes its text on the device. The first 1024 characters become the `prompt`; every distinct word becomes a `keyword`.
+2. **Context.** The screenshot covers only the frontmost window. Vision recognizes its text on the device. A line naming the app plus the start of the text, up to 1024 characters, become the `prompt`; every distinct word becomes a `keyword`.
 3. **Streaming.** sawt sends `session.update` and the buffered audio right behind it, then streams live audio. A WebSocket delivers messages in order, so the settings apply to all of the audio without waiting for the server's confirmation.
 4. **Typing.** Each transcript delta is typed as it arrives, while the user is still holding right Command.
 5. **Release.** sawt commits the audio once. When the final transcript arrives, sawt compares it with what it typed and corrects the difference with Backspace and retyping.
@@ -71,7 +71,7 @@ OpenAI's `gpt-realtime` models accept images, which looked like a direct way to 
 
 The `prompt` is limited to 1024 characters, much less than the text of a typical window. The `keywords` list had no limit in testing. sawt sends both:
 
-- the start of the screen text as the prompt, cut at a line break, with a short prefix ("Text visible on the user's screen while they dictate:");
+- the start of the screen text as the prompt, cut at a line break, after a short line naming the app: "Text visible in the user's Slack window:". OpenAI recommends describing the scene in a transcription prompt rather than restating the task, and every character of instructions costs a character of screen text. Without readable screen text (no Screen Recording permission, or OCR failed), the prompt is only "The user is dictating into Slack.";
 - every distinct word of the screen text as keywords, in order of first appearance, with surrounding punctuation and forbidden characters (`<`, `>`, CR, LF) removed.
 
 There is no selection or ranking of words, so this step adds no measurable time. In a test with Slack-like screen text and synthesized speech, the names came out as follows:
