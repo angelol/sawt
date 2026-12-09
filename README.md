@@ -88,8 +88,7 @@ After granting Accessibility, quit sawt from the menu bar and open it again.
 | Microphone | System default | |
 | Noise reduction | Laptop or room microphone | Choose "Headset" for a close microphone |
 | Use screen text as context | On | |
-| Accurate text recognition | On | The fast mode is about 40% quicker but misses letters with diacritics |
-| Latency | Low | Higher settings wait longer before showing text and can be more accurate |
+| Accuracy | High | Higher accuracy waits a little longer before typing: at High, text starts about 1.7 s after you start speaking (0.85 s at Low). The complete text arrives about 0.8 s after you release the key at every level. |
 | Languages | Any | e.g. `en, de` to limit transcription to these languages |
 | Debug log | Off | Writes timings and transcripts to `~/Library/Logs/Sawt/sawt.log` |
 

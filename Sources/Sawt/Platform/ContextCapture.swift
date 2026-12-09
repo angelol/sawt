@@ -24,14 +24,16 @@ enum ContextCapture {
 
     /// Captures the frontmost window of `pid` and returns its text.
     /// Gives up after `timeout` seconds (R3.4).
-    static func capture(pid: pid_t, accurate: Bool, timeout: TimeInterval) async -> Swift.Result<Result, Failure> {
+    /// Text is always recognized at the accurate level: the fast level drops
+    /// diacritics in names (Szczepański, Joaquín), which defeats the purpose.
+    static func capture(pid: pid_t, timeout: TimeInterval) async -> Swift.Result<Result, Failure> {
         // A task group would wait for the capture even after the timeout, because
         // ScreenCaptureKit calls don't stop when cancelled. Race them instead:
         // the first to finish resumes the continuation.
         await withCheckedContinuation { continuation in
             let once = Once()
             Task.detached {
-                let result = await captureAndRead(pid: pid, accurate: accurate)
+                let result = await captureAndRead(pid: pid)
                 if once.claim() { continuation.resume(returning: result) }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
@@ -51,7 +53,7 @@ enum ContextCapture {
         }
     }
 
-    private static func captureAndRead(pid: pid_t, accurate: Bool) async -> Swift.Result<Result, Failure> {
+    private static func captureAndRead(pid: pid_t) async -> Swift.Result<Result, Failure> {
         let t0 = Date()
         // CGWindowList returns on-screen windows front to back; the first normal
         // window (layer 0) of the app is the one the user is looking at.
@@ -79,7 +81,7 @@ enum ContextCapture {
             return .failure(.captureFailed(error.localizedDescription))
         }
         let t1 = Date()
-        let text = recognizeText(in: image, accurate: accurate)
+        let text = recognizeText(in: image, accurate: true)
         let t2 = Date()
         return .success(Result(text: text,
                                captureMs: Int(t1.timeIntervalSince(t0) * 1000),

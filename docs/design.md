@@ -85,7 +85,7 @@ There is no selection or ranking of words, so this step adds no measurable time.
 
 With a real voice and real OCR, the app's name "Sawt" was transcribed as "Salt" when it wasn't on screen and correctly when it was.
 
-OCR runs at the accurate recognition level. On a rendered copy of the test screen, the fast level took 238 ms and missed two names with diacritics (Szczepański, Joaquín); the accurate level took 402 ms and found all 14 names. OCR gives up after one second and the dictation continues without context. Because audio is buffered, a slow OCR delays the text but loses no words.
+OCR always runs at the accurate recognition level; there is no setting for it. On a rendered copy of the test screen, the fast level took 238 ms and missed two names with diacritics (Szczepański, Joaquín); the accurate level took 402 ms and found all 14 names. A faster setting that breaks the feature it exists for would only lead to misconfiguration. OCR gives up after one second and the dictation continues without context. Because audio is buffered, a slow OCR delays the text but loses no words.
 
 ### One audio turn per dictation
 
@@ -124,9 +124,19 @@ Terminals (Ghostty, Terminal, iTerm2, WezTerm, kitty, Alacritty, Warp, Hyper) co
 | Screenshot | about 64 ms |
 | OCR (accurate) | about 400 ms |
 | Key press to audio streaming, with a pre-opened connection | about 0.5 s with screen context (screenshot and OCR); about 14 ms without |
-| First speech to first transcript delta | about 0.8–0.9 s |
+| First speech to first transcript delta | about 1.6–1.8 s at the default accuracy (High); 0.8–0.9 s at Low |
 | Delta received to text typed | under 1 ms in the controller |
 | Key release to final transcript | about 0.75–0.85 s |
+
+The accuracy setting maps to the API's `delay` parameter, which sets how long the model waits for more audio before emitting text. Measured on the same 10-second recording:
+
+| Accuracy (`delay`) | First text | Share of the text typed when speech ends | Final transcript after release |
+|---|---|---|---|
+| Low (`low`) | 0.8–0.9 s | 90% | 0.73–0.81 s |
+| High (`high`, default) | 1.6–1.8 s | 87% | 0.74–0.84 s |
+| Highest (`xhigh`) | 2.3–2.4 s | 83% | 0.83–0.88 s |
+
+A higher level only delays the start of the live text; the complete text is there equally fast after release. sawt therefore defaults to High and labels the setting "Accuracy" rather than "Latency".
 
 A spare WebSocket connection is opened ahead of time and replaced after each dictation, so a dictation doesn't wait for the handshake. A session lasts at most 60 minutes; the spare is replaced before it gets near that age. If a session isn't ready 4 seconds after the key press (for example, the spare died while the Mac slept), sawt opens a new connection and sends the buffered audio again.
 

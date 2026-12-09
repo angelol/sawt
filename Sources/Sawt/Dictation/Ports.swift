@@ -34,7 +34,7 @@ struct AccessibilityCursorSource: CursorSource {
 protocol ContextSource {
     /// Whether screen context can be captured at all (e.g. Screen Recording permission).
     var isAvailable: Bool { get }
-    func capture(pid: pid_t, accurate: Bool, timeout: TimeInterval) async
+    func capture(pid: pid_t, timeout: TimeInterval) async
         -> Result<ContextCapture.Result, ContextCapture.Failure>
 }
 
@@ -44,8 +44,8 @@ extension Typer: TextSink {}
 /// Screenshot of the frontmost window plus OCR.
 struct ScreenContextSource: ContextSource {
     var isAvailable: Bool { CGPreflightScreenCaptureAccess() }
-    func capture(pid: pid_t, accurate: Bool, timeout: TimeInterval) async
+    func capture(pid: pid_t, timeout: TimeInterval) async
         -> Result<ContextCapture.Result, ContextCapture.Failure> {
-        await ContextCapture.capture(pid: pid, accurate: accurate, timeout: timeout)
+        await ContextCapture.capture(pid: pid, timeout: timeout)
     }
 }

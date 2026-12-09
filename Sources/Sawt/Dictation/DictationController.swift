@@ -156,9 +156,9 @@ final class DictationController {
 
         // Screen context in parallel (R2.2, R3).
         if Settings.shared.contextEnabled && contextSource.isAvailable {
-            let pid = d.targetPid, accurate = Settings.shared.accurateOCR, source = contextSource
+            let pid = d.targetPid, source = contextSource
             Task {
-                let result = await source.capture(pid: pid, accurate: accurate, timeout: Self.contextTimeout)
+                let result = await source.capture(pid: pid, timeout: Self.contextTimeout)
                 await MainActor.run { self.contextFinished(d, result) }
             }
         } else {

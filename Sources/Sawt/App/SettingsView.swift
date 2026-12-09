@@ -154,7 +154,6 @@ struct TranscriptionTab: View {
     var onChange: () -> Void
     @State private var microphone = Settings.shared.microphoneUID ?? ""
     @State private var contextEnabled = Settings.shared.contextEnabled
-    @State private var accurateOCR = Settings.shared.accurateOCR
     @State private var delay = Settings.shared.delay
     @State private var languages = Settings.shared.languagesText
     @State private var noise = Settings.shared.noiseReduction
@@ -181,9 +180,6 @@ struct TranscriptionTab: View {
             Section {
                 Toggle("Use screen text as context", isOn: $contextEnabled)
                     .onChange(of: contextEnabled) { _, v in Settings.shared.contextEnabled = v }
-                Toggle("Accurate text recognition", isOn: $accurateOCR)
-                    .onChange(of: accurateOCR) { _, v in Settings.shared.accurateOCR = v }
-                    .disabled(!contextEnabled)
             } header: {
                 Text("Screen context")
             } footer: {
@@ -193,12 +189,12 @@ struct TranscriptionTab: View {
             }
 
             Section {
-                Picker("Latency", selection: $delay) {
-                    Text("Minimal").tag("minimal")
+                Picker("Accuracy", selection: $delay) {
+                    Text("Lowest").tag("minimal")
                     Text("Low").tag("low")
                     Text("Medium").tag("medium")
-                    Text("High").tag("high")
-                    Text("Extra high").tag("xhigh")
+                    Text("High (recommended)").tag("high")
+                    Text("Highest").tag("xhigh")
                 }
                 .onChange(of: delay) { _, v in Settings.shared.delay = v }
 
@@ -207,7 +203,7 @@ struct TranscriptionTab: View {
             } header: {
                 Text("Recognition")
             } footer: {
-                Text("Higher latency shows text later and can be more accurate. Languages: codes such as en, de; empty means any language.")
+                Text("Higher accuracy waits a little longer before typing what you said. Languages: codes such as en, de; empty means any language.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -227,7 +223,7 @@ struct TranscriptionTab: View {
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .frame(width: SettingsWindow.width, height: 600)
+        .frame(width: SettingsWindow.width, height: 556)
     }
 }
 

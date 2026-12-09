@@ -525,7 +525,7 @@ struct FixedCursorSource: CursorSource {
 struct FileContextSource: ContextSource {
     let text: String?
     var isAvailable: Bool { text != nil }
-    func capture(pid: pid_t, accurate: Bool, timeout: TimeInterval) async
+    func capture(pid: pid_t, timeout: TimeInterval) async
         -> Result<ContextCapture.Result, ContextCapture.Failure> {
         guard let text else { return .failure(.noWindow) }
         return .success(ContextCapture.Result(text: text, captureMs: 0, ocrMs: 0))

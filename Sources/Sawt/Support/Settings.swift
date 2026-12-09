@@ -9,7 +9,6 @@ final class Settings {
     private enum Key {
         static let microphoneUID = "microphoneUID"
         static let contextEnabled = "contextEnabled"
-        static let accurateOCR = "accurateOCR"
         static let delay = "delay"
         static let languages = "languages"
         static let noiseReduction = "noiseReduction"
@@ -20,9 +19,9 @@ final class Settings {
     init() {
         defaults.register(defaults: [
             Key.contextEnabled: true,
-            // Fast recognition drops diacritics in names (Szczepański, Joaquín).
-            Key.accurateOCR: true,
-            Key.delay: "low",
+            // Higher delay waits a little longer before emitting text and is more
+            // accurate; even the highest levels are quick enough for dictation.
+            Key.delay: "high",
             Key.languages: "",
             Key.noiseReduction: "far_field",
             Key.debugLog: false,
@@ -38,13 +37,9 @@ final class Settings {
         get { defaults.bool(forKey: Key.contextEnabled) }
         set { defaults.set(newValue, forKey: Key.contextEnabled) }
     }
-    var accurateOCR: Bool {
-        get { defaults.bool(forKey: Key.accurateOCR) }
-        set { defaults.set(newValue, forKey: Key.accurateOCR) }
-    }
     /// minimal | low | medium | high | xhigh
     var delay: String {
-        get { defaults.string(forKey: Key.delay) ?? "low" }
+        get { defaults.string(forKey: Key.delay) ?? "high" }
         set { defaults.set(newValue, forKey: Key.delay) }
     }
     /// Comma-separated language codes, e.g. "en, de". Empty = not sent.
