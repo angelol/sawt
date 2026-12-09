@@ -1,0 +1,29 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App you dictated into
+      placeholder: e.g. Slack, Chrome, Ghostty, TextEdit
+  - type: input
+    id: versions
+    attributes:
+      label: sawt version or commit, and macOS version
+      placeholder: e.g. 0.1.0 on macOS 15.2
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Debug log
+      description: Turn on "Debug log" in sawt's settings, reproduce the problem, and paste the relevant lines from ~/Library/Logs/Sawt/sawt.log. The log contains your transcripts; remove anything private.
+      render: text

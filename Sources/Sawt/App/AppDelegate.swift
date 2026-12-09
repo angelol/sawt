@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.installEditMenu()
+        Settings.shared.migrateKeychain()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")

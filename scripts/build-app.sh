@@ -19,12 +19,22 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Sawt"
 
+# App icon: Resources/AppIcon.png (1024x1024) -> AppIcon.icns with all standard sizes.
+ICONSET="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+    sips -z $size $size Resources/AppIcon.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) Resources/AppIcon.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$(dirname "$ICONSET")"
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>app.sawt.Sawt</string>
+    <key>CFBundleIdentifier</key><string>io.github.angelol.sawt</string>
     <key>CFBundleName</key><string>sawt</string>
     <key>CFBundleDisplayName</key><string>sawt</string>
     <key>CFBundleExecutable</key><string>Sawt</string>
@@ -33,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>sawt records your voice while you hold the right Command key and sends it to OpenAI for transcription.</string>
 </dict>
@@ -48,6 +59,6 @@ if [ -z "$IDENTITY" ]; then
     echo "         Permissions will have to be granted again after every rebuild." >&2
     IDENTITY="-"
 fi
-codesign --force --sign "$IDENTITY" --identifier app.sawt.Sawt "$APP"
+codesign --force --sign "$IDENTITY" --identifier io.github.angelol.sawt "$APP"
 codesign --verify "$APP"
 echo "built $(pwd)/$APP"

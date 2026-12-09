@@ -1,11 +1,11 @@
 import Foundation
 import os
 
-/// Logging. `info` always goes to the unified log (Console.app, subsystem "app.sawt").
+/// Logging. `info` always goes to the unified log (Console.app, subsystem "io.github.angelol.sawt").
 /// `debug` lines, which include timings and transcript text, are also written to
 /// ~/Library/Logs/Sawt/sawt.log, but only when the debug log is on (N2.1, N3).
 enum Log {
-    private static let logger = Logger(subsystem: "app.sawt", category: "sawt")
+    private static let logger = Logger(subsystem: "io.github.angelol.sawt", category: "sawt")
     private static let queue = DispatchQueue(label: "sawt.log")
     private static var handle: FileHandle?
     private static let formatter: DateFormatter = {

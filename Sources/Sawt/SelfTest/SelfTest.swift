@@ -108,7 +108,6 @@ enum SelfTest {
         func startDictation() {
             print("press")
             pressed = true
-            audio.rewind()
             controller.press()
             if let shortcutAt {
                 DispatchQueue.main.asyncAfter(deadline: .now() + shortcutAt) {
@@ -452,9 +451,6 @@ final class FileAudioSource: AudioSource {
     private var generation = 0
 
     init(pcm: Data) { self.pcm = pcm }
-
-    /// The next start plays the file from the beginning (each start does anyway).
-    func rewind() {}
 
     func start(deviceID: AudioDeviceID?) throws {
         lock.lock(); running = true; generation += 1; let gen = generation; lock.unlock()

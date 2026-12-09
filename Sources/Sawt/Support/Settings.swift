@@ -75,7 +75,9 @@ final class Settings {
 
     // MARK: - API key (Keychain)
 
-    private static let keychainService = "app.sawt.openai-api-key"
+    private static let keychainService = "io.github.angelol.sawt.openai-api-key"
+    /// Keychain service used before the bundle ID changed; migrated on first read.
+    private static let legacyKeychainService = "app.sawt.openai-api-key"
 
     /// The key from the Keychain. When it's empty, falls back to the
     /// OPENAI_API_KEY environment variable (for development runs from a terminal).
@@ -91,6 +93,14 @@ final class Settings {
 
     var hasKeychainKey: Bool { !(Self.readKeychain() ?? "").isEmpty }
 
+    /// Moves a key saved under the old Keychain service name to the current one.
+    func migrateKeychain() {
+        guard Self.readKeychain() == nil, let old = Self.readKeychain(service: Self.legacyKeychainService) else { return }
+        setAPIKey(old)
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                       kSecAttrService as String: Self.legacyKeychainService] as CFDictionary)
+    }
+
     func setAPIKey(_ key: String) {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: Self.keychainService]
@@ -102,9 +112,9 @@ final class Settings {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    private static func readKeychain() -> String? {
+    private static func readKeychain(service: String = keychainService) -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: keychainService,
+                                    kSecAttrService as String: service,
                                     kSecReturnData as String: true,
                                     kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
