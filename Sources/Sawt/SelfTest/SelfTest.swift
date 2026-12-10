@@ -1,3 +1,4 @@
+#if DEBUG
 import Cocoa
 import CoreAudio
 import SwiftUI
@@ -18,11 +19,18 @@ import SawtCore
 /// The API key comes from the Keychain or the OPENAI_API_KEY environment variable.
 enum SelfTest {
     static func runIfRequested() {
-        let args = CommandLine.arguments
+        var args = CommandLine.arguments
         guard args.count >= 2, args[1].hasPrefix("--self-test") || args[1] == "--render-settings" else { return }
         Log.echo = true
-        // Self-tests use the key from the environment (.env), not the one saved in the Keychain.
-        if let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !key.isEmpty {
+        if let idx = args.firstIndex(of: "--api-key-file") {
+            guard idx + 1 < args.count else { fail("missing path for --api-key-file") }
+            let path = args[idx + 1]
+            guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { fail("cannot read \(path)") }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { Settings.shared.testAPIKey = trimmed }
+            args.removeSubrange(idx...(idx + 1))
+        } else if let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !key.isEmpty {
+            // Self-tests prefer the key from the environment (.env) over the Keychain.
             Settings.shared.testAPIKey = key
         }
         switch args[1] {
@@ -82,7 +90,7 @@ enum SelfTest {
                 }
             case "--expect-contains": expectExact = it.next()
             case "--languages": Settings.shared.testLanguages = (it.next() ?? "").split(separator: ",").map(String.init)
-            case "--api-key": Settings.shared.testAPIKey = it.next()
+            case "--invalid-key": Settings.shared.testAPIKey = "sk-invalid"
             default: fail("unknown option \(a)")
             }
         }
@@ -531,3 +539,4 @@ struct FileContextSource: ContextSource {
         return .success(ContextCapture.Result(text: text, captureMs: 0, ocrMs: 0))
     }
 }
+#endif

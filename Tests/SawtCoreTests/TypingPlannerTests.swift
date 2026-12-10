@@ -149,4 +149,28 @@ final class TypingPlannerTests: XCTestCase {
         XCTAssertEqual(p.delta(itemId: "a", text: " late"), [])
         XCTAssertEqual(field, "Done.")
     }
+
+    func testControlCharactersSanitizedInDeltasAndFinals() {
+        var p = TypingPlanner()
+        var field = ""
+        let raw = " run\r\ncmd \nnow\t\u{2028}line\u{2029}end\u{001B}:!id\u{0003}\u{007F}\u{0085}\u{F700}\u{F728}ok"
+        apply(p.delta(itemId: "a", text: raw), to: &field)
+        XCTAssertEqual(field, "run cmd now line end:!idok")
+        apply(p.completed(itemId: "a", transcript: raw), to: &field)
+        XCTAssertEqual(field, "run cmd now line end:!idok")
+        XCTAssertEqual(p.fullText, "run cmd now line end:!idok")
+        XCTAssertFalse(field.unicodeScalars.contains {
+            $0.value < 0x20 || $0.value == 0x7F
+                || ($0.value >= 0x80 && $0.value <= 0x9F)
+                || $0.value == 0x2028 || $0.value == 0x2029
+                || ($0.value >= 0xF700 && $0.value <= 0xF8FF)
+        })
+    }
+
+    func testControlSanitizationPreservesDiacriticsAndEmoji() {
+        var p = TypingPlanner()
+        var field = ""
+        apply(p.completed(itemId: "a", transcript: " Grüße 👋🏽 صوت — Szczepański"), to: &field)
+        XCTAssertEqual(field, "Grüße 👋🏽 صوت — Szczepański")
+    }
 }

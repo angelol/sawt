@@ -1,3 +1,4 @@
+import Carbon
 import Cocoa
 
 /// Watches the right Command key through a session event tap (R1).
@@ -10,16 +11,24 @@ final class HotkeyMonitor {
     var onRelease: (() -> Void)?
     /// Another key went down while right Command was held (R1.3).
     var onOtherKeyDuringHold: ((_ keyCode: Int64, _ hasCommandFlag: Bool) -> Void)?
+    /// A mouse button went down while right Command was held (e.g. right Cmd+Click).
+    var onMouseDownDuringHold: (() -> Void)?
     /// A key press or mouse click while right Command is not held. Only the fact
     /// is reported, never which key: it means the cursor may have moved.
     var onUserInput: (() -> Void)?
 
     private static let rightCommandKeyCode: Int64 = 54
     private static let deviceRightCommandMask: UInt64 = 0x10  // NX_DEVICERCMDKEYMASK
+    private static let holdPollInterval: DispatchTimeInterval = .milliseconds(250)
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var holdWatchdog: DispatchSourceTimer?
+    private var isHardwareHold = false
+    private var sawHIDHoldFlag = false
     private(set) var isHolding = false
+
+    deinit { stop() }
 
     /// Returns false if the tap can't be created (missing Accessibility permission).
     @discardableResult
@@ -45,9 +54,78 @@ final class HotkeyMonitor {
     }
 
     func stop() {
+        stopHoldWatchdog()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        tap = nil; source = nil; isHolding = false
+        tap = nil; source = nil; isHolding = false; isHardwareHold = false; sawHIDHoldFlag = false
+    }
+
+    /// Clears hold state when an external event (sleep, screen lock, max duration)
+    /// ends a dictation without a matching key-up event.
+    func resetHold() {
+        isHolding = false
+        isHardwareHold = false
+        sawHIDHoldFlag = false
+        stopHoldWatchdog()
+    }
+
+    private func beginHold(hardware: Bool) {
+        isHolding = true
+        isHardwareHold = hardware
+        sawHIDHoldFlag = Self.isRightCommandDownInHID()
+        startHoldWatchdog()
+        // Dispatch asynchronously so the active CGEventTap returns to WindowServer
+        // immediately without blocking input delivery on Keychain/AX/AudioEngine IPC.
+        DispatchQueue.main.async { [weak self] in self?.onPress?() }
+    }
+
+    private func endHold() {
+        guard isHolding else { return }
+        isHolding = false
+        isHardwareHold = false
+        sawHIDHoldFlag = false
+        stopHoldWatchdog()
+        DispatchQueue.main.async { [weak self] in self?.onRelease?() }
+    }
+
+    private static func isRightCommandDownInHID() -> Bool {
+        CGEventSource.flagsState(.hidSystemState).rawValue & Self.deviceRightCommandMask != 0
+    }
+
+    private func shouldEndHoldForLostKeyUp() -> Bool {
+        if IsSecureEventInputEnabled() { return true }
+        let held = Self.isRightCommandDownInHID()
+        if held {
+            sawHIDHoldFlag = true
+            return false
+        }
+        // For physical hardware presses, trust HID state unconditionally so even
+        // a rapid disconnect/key-up before the first HID read cannot stick the mic.
+        // Synthetic events (e.g. e2e/keys.swift, eventSourceUnixProcessID != 0)
+        // may not latch bit 0x10 in hidSystemState unless observed set.
+        return isHardwareHold || sawHIDHoldFlag
+    }
+
+    /// Polls HID modifier state and Secure Event Input while holding so a
+    /// suppressed key-up (password field, screen lock, disconnected keyboard)
+    /// cannot leave the microphone recording indefinitely.
+    private func startHoldWatchdog() {
+        stopHoldWatchdog()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.holdPollInterval, repeating: Self.holdPollInterval)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isHolding else { self?.stopHoldWatchdog(); return }
+            if self.shouldEndHoldForLostKeyUp() {
+                self.endHold()
+            }
+        }
+        holdWatchdog = timer
+        timer.resume()
+    }
+
+    private func stopHoldWatchdog() {
+        holdWatchdog?.cancel()
+        holdWatchdog = nil
     }
 
     private func handle(type: CGEventType, event: CGEvent) {
@@ -56,19 +134,32 @@ final class HotkeyMonitor {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             // Events are lost while the tap is disabled. If right Command was
             // released in that time, end the hold now so recording stops.
-            let held = CGEventSource.flagsState(.hidSystemState).rawValue & Self.deviceRightCommandMask != 0
-            if isHolding && !held { isHolding = false; onRelease?() }
+            if isHolding && shouldEndHoldForLostKeyUp() {
+                endHold()
+            }
         case .flagsChanged:
             guard event.getIntegerValueField(.keyboardEventKeycode) == Self.rightCommandKeyCode else { return }
             let down = event.flags.rawValue & Self.deviceRightCommandMask != 0
-            if down && !isHolding { isHolding = true; onPress?() }
-            else if !down && isHolding { isHolding = false; onRelease?() }
+            if down && !isHolding {
+                let hardware = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
+                beginHold(hardware: hardware)
+            } else if !down && isHolding {
+                endHold()
+            }
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            onUserInput?()
+            let holding = isHolding
+            DispatchQueue.main.async { [weak self] in
+                self?.onUserInput?()
+                if holding { self?.onMouseDownDuringHold?() }
+            }
         case .keyDown:
-            guard isHolding else { onUserInput?(); return }
-            onOtherKeyDuringHold?(event.getIntegerValueField(.keyboardEventKeycode),
-                                  event.flags.contains(.maskCommand))
+            if !isHolding {
+                DispatchQueue.main.async { [weak self] in self?.onUserInput?() }
+                return
+            }
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            let hasCmd = event.flags.contains(.maskCommand)
+            DispatchQueue.main.async { [weak self] in self?.onOtherKeyDuringHold?(code, hasCmd) }
         default:
             break
         }

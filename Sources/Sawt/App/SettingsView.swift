@@ -118,15 +118,21 @@ struct GeneralTab: View {
             checking = false
             switch result {
             case .valid:
-                Settings.shared.setAPIKey(key)
-                apiKey = ""
-                keyStatus = ("Saved. OpenAI accepted the key.", .green)
+                if Settings.shared.setAPIKey(key) {
+                    apiKey = ""
+                    keyStatus = ("Saved. OpenAI accepted the key.", .green)
+                } else {
+                    keyStatus = ("Could not save the key to the Keychain.", .red)
+                }
             case .rejected:
                 keyStatus = ("Not saved: OpenAI rejected this key. Check that you copied the whole key.", .red)
             case .unknown(let reason):
-                Settings.shared.setAPIKey(key)
-                apiKey = ""
-                keyStatus = ("Saved, but the key could not be checked: \(reason)", .orange)
+                if Settings.shared.setAPIKey(key) {
+                    apiKey = ""
+                    keyStatus = ("Saved, but the key could not be checked: \(reason)", .orange)
+                } else {
+                    keyStatus = ("Could not save the key to the Keychain.", .red)
+                }
             }
             keySaved = Settings.shared.hasKeychainKey
             onChange()

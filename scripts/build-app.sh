@@ -59,6 +59,7 @@ if [ -z "$IDENTITY" ]; then
     echo "         Permissions will have to be granted again after every rebuild." >&2
     IDENTITY="-"
 fi
-codesign --force --sign "$IDENTITY" --identifier io.github.angelol.sawt "$APP"
+codesign --force --options runtime --entitlements Resources/Sawt.entitlements \
+    --sign "$IDENTITY" --identifier io.github.angelol.sawt "$APP"
 codesign --verify "$APP"
 echo "built $(pwd)/$APP"

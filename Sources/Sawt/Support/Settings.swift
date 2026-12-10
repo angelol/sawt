@@ -47,11 +47,15 @@ final class Settings {
         get { defaults.string(forKey: Key.languages) ?? "" }
         set { defaults.set(newValue, forKey: Key.languages) }
     }
+    #if DEBUG
     /// Self-test overrides that are not saved.
     var testLanguages: [String]?
+    #endif
 
     var languages: [String] {
+        #if DEBUG
         if let testLanguages { return testLanguages }
+        #endif
         return languagesText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
     /// "off" | "near_field" | "far_field"
@@ -76,11 +80,15 @@ final class Settings {
 
     /// The key from the Keychain. When it's empty, falls back to the
     /// OPENAI_API_KEY environment variable (for development runs from a terminal).
+    #if DEBUG
     /// Self-test override that is not saved.
     var testAPIKey: String?
+    #endif
 
     var apiKey: String? {
+        #if DEBUG
         if let k = testAPIKey { return k }
+        #endif
         if let k = Self.readKeychain(), !k.isEmpty { return k }
         if let k = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !k.isEmpty { return k }
         return nil
@@ -91,20 +99,29 @@ final class Settings {
     /// Moves a key saved under the old Keychain service name to the current one.
     func migrateKeychain() {
         guard Self.readKeychain() == nil, let old = Self.readKeychain(service: Self.legacyKeychainService) else { return }
-        setAPIKey(old)
+        guard setAPIKey(old) else { return }
         SecItemDelete([kSecClass as String: kSecClassGenericPassword,
                        kSecAttrService as String: Self.legacyKeychainService] as CFDictionary)
     }
 
-    func setAPIKey(_ key: String) {
+    @discardableResult
+    func setAPIKey(_ key: String) -> Bool {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: Self.keychainService]
         SecItemDelete(query as CFDictionary)
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return true }
         var add = query
         add[kSecValueData as String] = trimmed.data(using: .utf8)
-        SecItemAdd(add as CFDictionary, nil)
+        // Takes effect with the Data Protection Keychain; on non-provisioned macOS
+        // builds the file-based login Keychain enforces its own lock state and ACL.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status != errSecSuccess {
+            Log.info("could not save API key to Keychain (status \(status))")
+            return false
+        }
+        return true
     }
 
     private static func readKeychain(service: String = keychainService) -> String? {

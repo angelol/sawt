@@ -12,6 +12,10 @@ public struct ScreenContext: Equatable, Sendable {
     /// The API rejects a `prompt` longer than this many characters
     /// (measured with the harness: "maximum length 1024").
     public static let promptLimit = 1024
+    /// Bounds the `session.update` payload on unusually dense screens (typical
+    /// windows have 100–300 distinct words) and drops encoded blobs/long URLs.
+    public static let maxKeywords = 1000
+    public static let maxKeywordLength = 100
 
     public let ocrText: String
     /// Name of the app that receives the text, e.g. "Slack".
@@ -49,8 +53,12 @@ public struct ScreenContext: Equatable, Sendable {
         var result: [String] = []
         for raw in ocrText.split(whereSeparator: { $0.isWhitespace }) {
             let word = Self.clean(String(raw))
-            guard word.count >= 2, word.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
-            if seen.insert(word).inserted { result.append(word) }
+            guard word.count >= 2, word.utf16.count <= Self.maxKeywordLength,
+                  word.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+            if seen.insert(word).inserted {
+                result.append(word)
+                if result.count >= Self.maxKeywords { break }
+            }
         }
         return result
     }

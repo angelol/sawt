@@ -14,13 +14,20 @@ enum Log {
         return f
     }()
 
+    #if DEBUG
     /// Self-tests print every log line to stdout and always log debug lines.
     static var echo = false
     /// Self-tests record notification titles here.
     static var notifications: [String] = []
     static var onNotification: ((String) -> Void)?
+    #endif
 
-    static var debugEnabled: Bool { echo || Settings.shared.debugLog }
+    static var debugEnabled: Bool {
+        #if DEBUG
+        if echo { return true }
+        #endif
+        return Settings.shared.debugLog
+    }
 
     static var fileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -41,7 +48,9 @@ enum Log {
 
     private static func write(_ message: String) {
         let line = "\(formatter.string(from: Date())) \(message)\n"
+        #if DEBUG
         if echo { print(line, terminator: ""); fflush(stdout); return }
+        #endif
         queue.async {
             if handle == nil {
                 let url = fileURL

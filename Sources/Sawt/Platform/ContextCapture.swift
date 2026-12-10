@@ -1,3 +1,5 @@
+import ApplicationServices
+import Carbon
 import Cocoa
 import ScreenCaptureKit
 import Vision
@@ -12,15 +14,31 @@ enum ContextCapture {
     }
 
     enum Failure: Error, CustomStringConvertible {
-        case noWindow, captureFailed(String), timedOut
+        case noWindow, captureFailed(String), timedOut, sensitiveWindow(String)
         var description: String {
             switch self {
             case .noWindow: return "no on-screen window of the frontmost app"
             case .captureFailed(let m): return "screenshot failed: \(m)"
             case .timedOut: return "timed out"
+            case .sensitiveWindow(let reason): return "skipped sensitive window (\(reason))"
             }
         }
     }
+
+    /// Dedicated credential managers whose window contents should not be OCR'd
+    /// and transmitted as transcription context.
+    static let sensitiveBundleIDs: Set<String> = [
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.dashlane.Dashlane",
+        "com.lastpass.LastPass",
+        "com.enpass.Enpass-Desktop",
+        "com.strongboxsafe.Strongbox",
+    ]
 
     /// Captures the frontmost window of `pid` and returns its text.
     /// Gives up after `timeout` seconds (R3.4).
@@ -53,7 +71,41 @@ enum ContextCapture {
         }
     }
 
+    static func isSensitiveApp(pid: pid_t) -> Bool {
+        guard pid > 0, let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else {
+            return false
+        }
+        return sensitiveBundleIDs.contains(bundleID)
+    }
+
+    private static func sensitiveReason(pid: pid_t) async -> String? {
+        if await MainActor.run(body: { IsSecureEventInputEnabled() }) {
+            return "secure input active"
+        }
+        if isSensitiveApp(pid: pid) {
+            return "password manager"
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var focused: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+           let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID() {
+            let element = f as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, 0.1)
+            var subrole: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success,
+               (subrole as? String) == (kAXSecureTextFieldSubrole as String) {
+                return "password field"
+            }
+        }
+        return nil
+    }
+
     private static func captureAndRead(pid: pid_t) async -> Swift.Result<Result, Failure> {
+        guard pid > 0 else { return .failure(.noWindow) }
+        if let reason = await sensitiveReason(pid: pid) {
+            return .failure(.sensitiveWindow(reason))
+        }
         let t0 = Date()
         // CGWindowList returns on-screen windows front to back; the first normal
         // window (layer 0) of the app is the one the user is looking at.

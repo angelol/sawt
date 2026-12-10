@@ -33,8 +33,10 @@ enum Notifier {
 
     static func post(_ title: String, _ body: String, openSettings: Bool = false) {
         Log.info("message: \(title): \(body)")
+        #if DEBUG
         Log.notifications.append(title)
         Log.onNotification?(title)
+        #endif
         let message = Message(title: title, body: body, openSettings: openSettings)
         if Thread.isMainThread { onPost?(message) } else { DispatchQueue.main.async { onPost?(message) } }
         guard available else { return }

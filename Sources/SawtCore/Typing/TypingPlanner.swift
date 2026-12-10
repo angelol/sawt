@@ -136,11 +136,31 @@ public struct TypingPlanner: Sendable {
 
     /// Text a turn should show, given everything typed before it.
     static func normalize(_ raw: String, after previous: String, leadingSpace: Bool = false) -> String {
-        let body = String(raw.drop(while: { $0.isWhitespace }))
+        let body = String(sanitize(raw).drop(while: { $0.isWhitespace }))
         guard !body.isEmpty else { return "" }
         if previous.isEmpty { return leadingSpace ? " " + body : body }
         if previous.last!.isWhitespace { return body }
         return " " + body
+    }
+
+    /// Removes control characters and Apple PUA function keys (U+F700–U+F8FF)
+    /// that could execute commands, switch editor modes, move the cursor, or
+    /// submit forms when posted as synthetic key events. Line/tab controls become
+    /// spaces so adjacent words stay separated.
+    static func sanitize(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v == 0x09 || v == 0x0A || v == 0x0D || v == 0x2028 || v == 0x2029 {
+                if out.last != " " { out.append(" ") }
+            } else if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) || (v >= 0xF700 && v <= 0xF8FF) {
+                continue
+            } else {
+                out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     /// Backspaces and typing that turn `old` into `new`.

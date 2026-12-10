@@ -48,4 +48,16 @@ final class ScreenContextTests: XCTestCase {
         XCTAssertLessThanOrEqual(prompt.utf16.count, ScreenContext.promptLimit)
         XCTAssertTrue(prompt.hasPrefix("Text visible in the user's Microsoft Outlook window:\n"))
     }
+
+    func testKeywordsRespectCountAndLengthCaps() {
+        let longWord = String(repeating: "a", count: ScreenContext.maxKeywordLength + 50)
+        let bloatedGrapheme = "a" + String(repeating: "\u{0301}", count: ScreenContext.maxKeywordLength) + "b"
+        let manyWords = (0..<(ScreenContext.maxKeywords + 250)).map { "Word\($0)" }
+        let ctx = ScreenContext(ocrText: ([longWord, bloatedGrapheme] + manyWords).joined(separator: " "))
+        XCTAssertEqual(ctx.keywords.count, ScreenContext.maxKeywords)
+        XCTAssertFalse(ctx.keywords.contains(longWord))
+        XCTAssertFalse(ctx.keywords.contains(bloatedGrapheme))
+        XCTAssertTrue(ctx.keywords.allSatisfy { $0.utf16.count <= ScreenContext.maxKeywordLength })
+        XCTAssertEqual(ctx.keywords.first, "Word0")
+    }
 }
