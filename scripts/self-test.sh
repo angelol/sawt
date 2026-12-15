@@ -39,6 +39,7 @@ run "press shorter than 100 ms"            "$T/short.wav" --hold 0.05 --expect-e
 run "hold without speaking"                "$T/silence.wav" --expect-empty
 run "shortcut (right Cmd+C) before text"   "$T/short.wav" --shortcut-at 0.2 --expect-empty
 run "second press while finishing"         "$T/short.wav" --second-press --expect quick,test
+run "next hold while finishing"            "$T/short.wav" --overlapping-hold --expect-contains "test. Hello"
 run "invalid language code"                "$T/short.wav" --languages xx-invalid --allow-notification --expect quick,test
 run "invalid API key"                      "$T/short.wav" --invalid-key --expect-error
 run "two dictations in a row (app silent)" "$T/short.wav" --twice --expect-contains "test. Hello"

@@ -8,7 +8,6 @@ final class AudioRecorder {
     var onChunk: ((Data) -> Void)?
 
     private let engine = AVAudioEngine()
-    private var converter: AVAudioConverter?
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                           sampleRate: Double(AudioFormat.sampleRate),
                                           channels: 1, interleaved: true)!
@@ -29,10 +28,9 @@ final class AudioRecorder {
             throw NSError(domain: "AudioRecorder", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "No usable microphone input (format \(inFormat))"])
         }
-        self.converter = converter
         let bufferSize = AVAudioFrameCount(inFormat.sampleRate / 10)  // ~100 ms
-        input.installTap(onBus: 0, bufferSize: bufferSize, format: inFormat) { [weak self] buffer, _ in
-            self?.convert(buffer)
+        input.installTap(onBus: 0, bufferSize: bufferSize, format: inFormat) { [weak self, onChunk] buffer, _ in
+            self?.convert(buffer, using: converter, deliver: onChunk)
         }
         engine.prepare()
         do {
@@ -51,8 +49,7 @@ final class AudioRecorder {
         isRunning = false
     }
 
-    private func convert(_ buffer: AVAudioPCMBuffer) {
-        guard let converter else { return }
+    private func convert(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter, deliver: ((Data) -> Void)?) {
         let ratio = outFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
@@ -67,7 +64,7 @@ final class AudioRecorder {
         if let error { Log.info("audio conversion failed: \(error.localizedDescription)"); return }
         guard out.frameLength > 0, let samples = out.int16ChannelData else { return }
         let data = Data(bytes: samples[0], count: Int(out.frameLength) * AudioFormat.bytesPerSample)
-        onChunk?(data)
+        deliver?(data)
     }
 
     // MARK: - Devices

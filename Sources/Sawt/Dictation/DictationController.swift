@@ -3,9 +3,8 @@ import SawtCore
 
 /// Runs a dictation from right-Command press to the final text (R1–R6).
 ///
-/// Everything here runs on the main thread. One dictation at a time: a press
-/// while the previous dictation is still waiting for its final transcript is
-/// ignored.
+/// Everything here runs on the main thread. Transcripts are applied in order.
+/// A new hold can buffer audio while the previous transcript is finishing.
 final class DictationController {
     enum Phase { case idle, recording, finishing }
 
@@ -26,6 +25,7 @@ final class DictationController {
     /// Dictation whose final typing ops are still flushing on `typer`, so a late
     /// `onFocusLost` callback from that final burst still triggers clipboard fallback.
     private var finishingDictation: Dictation?
+    private var queued: Dictation?
     private var nextId = 1
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -125,9 +125,6 @@ final class DictationController {
             d.focusLost = true
             Log.info("dictation \(d.id): frontmost app changed; typing stopped")
         }
-        recorder.onChunk = { [weak self] data in
-            DispatchQueue.main.async { self?.audioChunk(data) }
-        }
         let ws = NSWorkspace.shared.notificationCenter
         for (name, label) in [
             (NSWorkspace.willSleepNotification, "system sleep"),
@@ -179,10 +176,7 @@ final class DictationController {
     // MARK: - Hotkey
 
     func press() {
-        guard phase == .idle, dictation == nil else {
-            Log.info("right Command pressed while the previous dictation is still finishing; ignored")
-            return
-        }
+        guard phase != .recording, queued == nil else { return }
         guard Settings.shared.apiKey != nil else {
             Notifier.post("sawt: no API key", "Add your OpenAI API key in sawt's settings.", openSettings: true)
             return
@@ -190,19 +184,51 @@ final class DictationController {
         let app = frontmostApp()
         let d = Dictation(id: nextId, targetPid: app.pid, targetName: app.name)
         nextId += 1
-        dictation = d
-        phase = .recording
-        typer.begin(targetPid: d.targetPid)
-        Log.debug("dictation \(d.id): right Command down, target \(d.targetName)")
-        decideLeadingSpace(d)
-
+        // Bind each chunk to its recording, even if delivery runs after release.
+        recorder.onChunk = { [weak self, weak d] data in
+            DispatchQueue.main.async {
+                guard let self, let d else { return }
+                if self.queued === d { d.pendingAudio.append(data) }
+                else if self.dictation === d { self.audioChunk(data) }
+            }
+        }
         // Microphone first, so the first words are recorded (R2.3).
         do {
             let device = Settings.shared.microphoneUID.flatMap(AudioRecorder.device(withUID:))
             try recorder.start(deviceID: device?.id)
             Log.debug("dictation \(d.id): +\(d.ms()) ms microphone started")
         } catch {
-            fail(d, "Microphone could not be started: \(error.localizedDescription)")
+            Notifier.post("sawt: dictation failed", "Microphone could not be started: \(error.localizedDescription)")
+            return
+        }
+
+        let maxTimer = DispatchWorkItem { [weak self, weak d] in
+            guard let self, let d, !d.released, self.dictation === d || self.queued === d else { return }
+            Log.info("dictation \(d.id): reached maximum recording duration; finishing")
+            self.hotkey.resetHold()
+            self.release()
+        }
+        d.maxDurationTimer = maxTimer
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, Self.maxRecordingDuration - d.holdDuration), execute: maxTimer)
+
+        if phase == .finishing {
+            queued = d
+            phase = .recording
+            Log.info("dictation \(d.id): buffering audio while previous dictation finishes")
+        } else {
+            activate(d)
+        }
+    }
+
+    private func activate(_ d: Dictation) {
+        dictation = d
+        phase = d.released ? .finishing : .recording
+        typer.begin(targetPid: d.targetPid)
+        Log.debug("dictation \(d.id): right Command down, target \(d.targetName)")
+        decideLeadingSpace(d)
+
+        if d.released {
+            DispatchQueue.main.async { [weak self] in self?.finishAfterRelease(d) }
             return
         }
 
@@ -213,16 +239,7 @@ final class DictationController {
             self.beginCaptureAndStream(d)
         }
         d.holdTimer = holdTimer
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdDebounce, execute: holdTimer)
-
-        let maxTimer = DispatchWorkItem { [weak self, weak d] in
-            guard let self, let d, self.dictation === d, !d.released else { return }
-            Log.info("dictation \(d.id): reached maximum recording duration; finishing")
-            self.hotkey.resetHold()
-            self.release()
-        }
-        d.maxDurationTimer = maxTimer
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxRecordingDuration, execute: maxTimer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, Self.holdDebounce - d.holdDuration), execute: holdTimer)
     }
 
     private func beginCaptureAndStream(_ d: Dictation) {
@@ -316,6 +333,16 @@ final class DictationController {
     }
 
     func release() {
+        if let queued {
+            guard !queued.released else { return }
+            queued.maxDurationTimer?.cancel()
+            queued.released = true
+            queued.releasedAt = Date()
+            recorder.stop()
+            if queued.holdDuration < Self.minimumHoldDuration { self.queued = nil }
+            phase = .finishing
+            return
+        }
         guard let d = dictation, !d.released else { return }
         d.released = true
         d.releasedAt = Date()
@@ -333,6 +360,7 @@ final class DictationController {
     /// R1.3: another key while right Command is held and nothing typed yet → it was a shortcut.
     func otherKey(code: Int64, commandFlag: Bool) {
         Log.debug("key \(code) pressed while right Command held (Command flag \(commandFlag ? "set" : "not set"))")
+        if let queued, !queued.released { discardQueued(); return }
         guard let d = dictation, !d.released, !d.opsIssued else { return }
         Log.info("dictation \(d.id): cancelled, right Command was used for a shortcut")
         cancel(d)
@@ -341,13 +369,23 @@ final class DictationController {
     /// A mouse click while right Command is held and nothing typed yet → e.g. right Cmd+Click.
     func mouseDownDuringHold() {
         Log.debug("mouse clicked while right Command held")
+        if let queued, !queued.released { discardQueued(); return }
         guard let d = dictation, !d.released, !d.opsIssued else { return }
         Log.info("dictation \(d.id): cancelled, right Command was used with a mouse click")
         cancel(d)
     }
 
+    private func discardQueued() {
+        guard let queued else { return }
+        queued.maxDurationTimer?.cancel()
+        recorder.stop()
+        self.queued = nil
+        phase = .finishing
+    }
+
     private func cancelForSystemEvent(_ reason: String) {
         hotkey.resetHold()
+        discardQueued()
         connections.discardSpare()
         guard let d = dictation else { return }
         Log.info("dictation \(d.id): cancelled (\(reason))")
@@ -575,12 +613,24 @@ final class DictationController {
                 self.inputSincePrevious = false
             }
             Log.debug("dictation \(d.id): +\(d.ms()) ms done")
-            if self.dictation == nil { self.phase = .idle }
+            if let next = self.queued {
+                guard self.frontmostApp().pid == next.targetPid else {
+                    self.discardQueued()
+                    self.phase = .idle
+                    Notifier.post("sawt: dictation cancelled", "The target app changed before transcription started.")
+                    return
+                }
+                self.queued = nil
+                self.activate(next)
+                return
+            }
+            self.phase = .idle
             self.connections.prepareSpare(apiKey: Settings.shared.apiKey)
         }
     }
 
     private func cancel(_ d: Dictation, prepareSpare: Bool = true) {
+        discardQueued()
         if d.opsIssued { previous = nil }
         recorder.stop()
         typer.halt()

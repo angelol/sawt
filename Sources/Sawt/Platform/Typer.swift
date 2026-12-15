@@ -6,7 +6,7 @@ import SawtCore
 /// Types text into the focused field with synthesized key events (R6.2, R6.3).
 ///
 /// Method verified by the spike: events from a private-state event source with
-/// all modifier flags cleared, posted at the HID event tap, so apps read them as
+/// all modifier flags cleared, posted at the session event tap, so apps read them as
 /// plain text even while right Command is held. One event pair per character.
 final class Typer {
     private let queue = DispatchQueue(label: "sawt.typer")
@@ -216,7 +216,9 @@ final class Typer {
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { return }
             e.flags = []
             if let unicode { e.keyboardSetUnicodeString(stringLength: unicode.count, unicodeString: unicode) }
-            e.post(tap: .cghidEventTap)
+            // Posting cleared flags at the HID tap clears the right Command bit
+            // read by HotkeyMonitor, making the watchdog end a live hold.
+            e.post(tap: .cgSessionEventTap)
         }
         usleep(charDelay)
     }

@@ -81,6 +81,10 @@ failures=0
 echo "1. dictation into TextEdit with right Command held"
 "$T/keys" rcmd-down
 sleep "$DURATION"
+if grep -q "right Command hold ended:" "$T/sawt.log"; then
+    echo "   FAILED: recording ended before right Command was released"
+    failures=$((failures + 1))
+fi
 "$T/keys" rcmd-up
 wait_for "DICTATION DONE 1" 40
 sleep 0.5

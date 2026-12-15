@@ -97,9 +97,9 @@ Partial text streams live within a single turn, so committing only once, at key 
 
 ### Typing while right Command is held
 
-Text is typed while the user still holds right Command, which most apps would read as Command shortcuts (Cmd+W closes a window). sawt posts key events from a private-state `CGEventSource`, with all modifier flags cleared, at the HID event tap, one event pair per character with the character set through `keyboardSetUnicodeString`. A test typed letters behind common shortcuts, space (Spotlight), backtick, digits and Backspace without firing any shortcut in Ghostty, Chrome, Slack and other apps.
+Text is typed while the user still holds right Command, which most apps would read as Command shortcuts (Cmd+W closes a window). sawt posts key events from a private-state `CGEventSource`, with all modifier flags cleared, at the session event tap, one event pair per character with the character set through `keyboardSetUnicodeString`. Posting those cleared flags at the HID tap would clear the right Command state the watchdog checks and end recording early. A test typed letters behind common shortcuts, space (Spotlight), backtick, digits and Backspace without firing any shortcut in Ghostty, Chrome, Slack and other apps.
 
-The same test showed that these events don't reach sawt's own event tap. Every key press the tap sees during a hold is therefore the user's: if one arrives before anything was typed, the user is using a right-Command shortcut (right Cmd+C), and sawt cancels the dictation and lets the shortcut through.
+The hotkey monitor ignores key presses from sawt's own process so that typing the previous transcript can't cancel a new hold. If the user presses another key before sawt types any text for the current dictation, sawt cancels the dictation and lets the shortcut through.
 
 Typing doesn't use the clipboard, so the user's clipboard is never touched.
 
@@ -149,7 +149,7 @@ Every problem is shown in the menu bar: the icon changes to a warning sign and t
 - A press shorter than 100 ms ends without a commit, because the API rejects commits with less audio.
 - If the user switches apps during a dictation, typing stops and the final transcript goes to the clipboard.
 - If no final transcript arrives within 30 seconds of the commit, the dictation ends with an error.
-- A press while the previous dictation is still finishing is ignored.
+- While the previous dictation finishes typing, sawt buffers audio for one more dictation. If the target app changes before the handoff, sawt discards the buffered audio.
 
 ## Privacy
 

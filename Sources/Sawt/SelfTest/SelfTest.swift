@@ -62,6 +62,7 @@ enum SelfTest {
         var expectError = false
         var shortcutAt: Double?
         var secondPress = false
+        var overlappingHold = false
         var allowNotification = false
         var minMatches: Int?
         var dictations = 1
@@ -78,6 +79,7 @@ enum SelfTest {
             case "--expect-error": expectError = true
             case "--shortcut-at": shortcutAt = Double(it.next() ?? "")
             case "--second-press": secondPress = true
+            case "--overlapping-hold": overlappingHold = true
             case "--allow-notification": allowNotification = true
             case "--min-matches": minMatches = Int(it.next() ?? "")
             case "--twice": dictations = 2
@@ -126,7 +128,12 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + holdSeconds) {
                 print("release")
                 controller.release()
-                if secondPress {
+                if overlappingHold {
+                    guard controller.phase == .finishing else { fail("expected finishing before next hold") }
+                    controller.press()
+                    guard controller.phase == .recording else { fail("next hold was dropped") }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + holdSeconds) { controller.release() }
+                } else if secondPress {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                         print("second press while finishing")
                         controller.press()
@@ -468,7 +475,7 @@ final class FileAudioSource: AudioSource {
 
     func start(deviceID: AudioDeviceID?) throws {
         lock.lock(); running = true; generation += 1; let gen = generation; lock.unlock()
-        Thread.detachNewThread { [self] in
+        Thread.detachNewThread { [self, onChunk] in
             let chunk = AudioFormat.bytes(forMilliseconds: 100)
             var offset = 0
             var next = Date()
