@@ -89,49 +89,75 @@ final class Settings {
         #if DEBUG
         if let k = testAPIKey { return k }
         #endif
-        if let k = Self.readKeychain(), !k.isEmpty { return k }
+        if let k = try? Self.readKeychain(), !k.isEmpty { return k }
         if let k = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !k.isEmpty { return k }
         return nil
     }
 
-    var hasKeychainKey: Bool { !(Self.readKeychain() ?? "").isEmpty }
+    struct KeychainError: LocalizedError {
+        let status: OSStatus
 
-    /// Moves a key saved under the old Keychain service name to the current one.
-    func migrateKeychain() {
-        guard Self.readKeychain() == nil, let old = Self.readKeychain(service: Self.legacyKeychainService) else { return }
-        guard setAPIKey(old) else { return }
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                       kSecAttrService as String: Self.legacyKeychainService] as CFDictionary)
+        var errorDescription: String? {
+            switch status {
+            case errSecAuthFailed, errSecInteractionNotAllowed, errSecNotAvailable:
+                return "Cannot access the login Keychain (\(status)). Check that it’s unlocked in Keychain Access and try again."
+            default:
+                let reason = SecCopyErrorMessageString(status, nil) as String? ?? "Unknown error"
+                return "Keychain error \(status). \(reason)"
+            }
+        }
     }
 
-    @discardableResult
-    func setAPIKey(_ key: String) -> Bool {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: Self.keychainService]
-        SecItemDelete(query as CFDictionary)
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        var add = query
-        add[kSecValueData as String] = trimmed.data(using: .utf8)
-        // Takes effect with the Data Protection Keychain; on non-provisioned macOS
-        // builds the file-based login Keychain enforces its own lock state and ACL.
+    static func keychainQuery(_ service: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+    }
+
+    /// Only migrate a confirmed missing item. An unreadable item may still exist.
+    func migrateKeychain() {
+        do {
+            guard try Self.readKeychain() == nil,
+                  let old = try Self.readKeychain(service: Self.legacyKeychainService),
+                  !old.isEmpty else { return }
+            try Self.addKey(old, service: Self.keychainService)
+            guard try Self.readKeychain() == old else { return }
+            SecItemDelete(Self.keychainQuery(Self.legacyKeychainService) as CFDictionary)
+        } catch {
+            Log.info("Keychain migration skipped. \(error.localizedDescription)")
+        }
+    }
+
+    private static func addKey(_ key: String, service: String) throws {
+        var add = keychainQuery(service)
+        add[kSecValueData as String] = Data(key.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
-        if status != errSecSuccess {
-            Log.info("could not save API key to Keychain (status \(status))")
-            return false
-        }
-        return true
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    private static func readKeychain(service: String = keychainService) -> String? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
+    static func setAPIKey(_ key: String, service: String = keychainService) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw KeychainError(status: errSecParam) }
+        // Deleting first can lose the saved key if the replacement fails.
+        let changes = [kSecValueData as String: Data(trimmed.utf8)]
+        let status = SecItemUpdate(keychainQuery(service) as CFDictionary, changes as CFDictionary)
+        switch status {
+        case errSecSuccess: return
+        case errSecItemNotFound: try addKey(trimmed, service: service)
+        default: throw KeychainError(status: status)
+        }
+    }
+
+    static func readKeychain(service: String = keychainService) throws -> String? {
+        var query = keychainQuery(service)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        guard let data = item as? Data, let key = String(data: data, encoding: .utf8) else {
+            throw KeychainError(status: errSecDecode)
+        }
+        return key
     }
 }

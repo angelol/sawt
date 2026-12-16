@@ -36,7 +36,7 @@ enum SettingsWindow {
 struct GeneralTab: View {
     var onChange: () -> Void
     @State private var apiKey = ""
-    @State private var keySaved = Settings.shared.hasKeychainKey
+    @State private var keySaved = false
     @State private var granted: [Permission: Bool] = [:]
     @State private var checking = false
     @State private var keyStatus: (text: String, color: Color)?
@@ -116,31 +116,35 @@ struct GeneralTab: View {
         Task { @MainActor in
             let result = await APIKeyCheck.check(key)
             checking = false
-            switch result {
-            case .valid:
-                if Settings.shared.setAPIKey(key) {
-                    apiKey = ""
-                    keyStatus = ("Saved. OpenAI accepted the key.", .green)
-                } else {
-                    keyStatus = ("Could not save the key to the Keychain.", .red)
-                }
-            case .rejected:
+            if result == .rejected {
                 keyStatus = ("Not saved: OpenAI rejected this key. Check that you copied the whole key.", .red)
-            case .unknown(let reason):
-                if Settings.shared.setAPIKey(key) {
-                    apiKey = ""
+                return
+            }
+            do {
+                try Settings.setAPIKey(key)
+                apiKey = ""
+                keySaved = true
+                if case .unknown(let reason) = result {
                     keyStatus = ("Saved, but the key could not be checked: \(reason)", .orange)
                 } else {
-                    keyStatus = ("Could not save the key to the Keychain.", .red)
+                    keyStatus = ("Saved. OpenAI accepted the key.", .green)
                 }
+            } catch {
+                Log.info("Could not save API key. \(error.localizedDescription)")
+                keyStatus = ("Not saved. \(error.localizedDescription)", .red)
             }
-            keySaved = Settings.shared.hasKeychainKey
             onChange()
         }
     }
 
     /// Shows whether the stored key works when the window opens.
     private func checkSavedKey() {
+        do {
+            keySaved = !(try Settings.readKeychain() ?? "").isEmpty
+        } catch {
+            keyStatus = (error.localizedDescription, .red)
+            return
+        }
         guard keyStatus == nil, let key = Settings.shared.apiKey else { return }
         Task { @MainActor in
             if await APIKeyCheck.check(key) == .rejected {
