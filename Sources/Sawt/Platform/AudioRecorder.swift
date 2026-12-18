@@ -1,21 +1,21 @@
 import AVFoundation
 import CoreAudio
 import SawtCore
+import SawtAudio
 
 /// Records the microphone and delivers mono PCM16 at 24 kHz in ~100 ms chunks (R2.3, R5.1).
 final class AudioRecorder {
     /// Called on an internal queue with each converted chunk.
     var onChunk: ((Data) -> Void)?
 
-    private let engine = AVAudioEngine()
-    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
-                                          sampleRate: Double(AudioFormat.sampleRate),
-                                          channels: 1, interleaved: true)!
-    private(set) var isRunning = false
+    private var engine: AVAudioEngine?
+    var isRunning: Bool { engine != nil }
 
     /// Starts recording from the given device (nil = system default input).
     func start(deviceID: AudioDeviceID?) throws {
         guard !isRunning else { return }
+        // A stopped engine can retain the previous device’s sample rate.
+        let engine = AVAudioEngine()
         let input = engine.inputNode
         if let deviceID, let unit = input.audioUnit {
             var id = deviceID
@@ -23,48 +23,24 @@ final class AudioRecorder {
                                               &id, UInt32(MemoryLayout<AudioDeviceID>.size))
             if status != noErr { Log.info("could not select microphone \(deviceID) (status \(status)); using default") }
         }
-        let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0, let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.channelCount > 0, hardware.sampleRate.isFinite,
+              hardware.sampleRate >= 10, hardware.sampleRate <= Double(UInt32.max) else {
             throw NSError(domain: "AudioRecorder", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "No usable microphone input (format \(inFormat))"])
+                          userInfo: [NSLocalizedDescriptionKey: "No usable microphone input."])
         }
-        let bufferSize = AVAudioFrameCount(inFormat.sampleRate / 10)  // ~100 ms
-        input.installTap(onBus: 0, bufferSize: bufferSize, format: inFormat) { [weak self, onChunk] buffer, _ in
-            self?.convert(buffer, using: converter, deliver: onChunk)
+        let converter = MicrophoneConverter()
+        try SawtAudio.start(engine, input: input, bufferSize: AVAudioFrameCount(hardware.sampleRate / 10)) {
+            [onChunk] buffer, _ in
+            if let data = converter.convert(buffer) { onChunk?(data) }
         }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            throw error
-        }
-        isRunning = true
+        self.engine = engine
     }
 
     func stop() {
-        guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
-    }
-
-    private func convert(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter, deliver: ((Data) -> Void)?) {
-        let ratio = outFormat.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        if let error { Log.info("audio conversion failed: \(error.localizedDescription)"); return }
-        guard out.frameLength > 0, let samples = out.int16ChannelData else { return }
-        let data = Data(bytes: samples[0], count: Int(out.frameLength) * AudioFormat.bytesPerSample)
-        deliver?(data)
+        guard let engine else { return }
+        self.engine = nil
+        SawtAudio.stop(engine, input: engine.inputNode)
     }
 
     // MARK: - Devices
@@ -113,5 +89,35 @@ final class AudioRecorder {
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr, let v = value else { return nil }
         return v.takeRetainedValue() as String
+    }
+}
+
+/// Owned by one tap. Rebuild the converter when the delivered format changes.
+final class MicrophoneConverter {
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                          sampleRate: Double(AudioFormat.sampleRate),
+                                          channels: 1, interleaved: true)!
+    private var converter: AVAudioConverter?
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        guard buffer.frameLength > 0 else { return nil }
+        if converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: outFormat)
+        }
+        guard let converter else { return nil }
+        let ratio = outFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return nil }
+        var fed = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if let error { Log.info("audio conversion failed: \(error.localizedDescription)"); return nil }
+        guard out.frameLength > 0, let samples = out.int16ChannelData else { return nil }
+        return Data(bytes: samples[0], count: Int(out.frameLength) * AudioFormat.bytesPerSample)
     }
 }
